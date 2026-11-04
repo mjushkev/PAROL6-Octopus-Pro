@@ -71,3 +71,9 @@ snapshot is diagnostic context, not a claim of a qualified clean-machine install
 The untracked local `STL/Done/WRIST/Untitled.3mf` slicer project is preserved
 outside this publication. It was not treated as disposable or as an established
 runtime/manufacturing dependency without evidence.
+
+Subsequent owner update: the mechanical groups were moved out of `STL/Done`
+into their corresponding `STL` directories. The owner requested publication
+of those changes, including `STL/WRIST/Untitled.3mf` and the adapted Octopus
+enclosure STEP file. The old electronics enclosure/lid and unused mounting
+plates were removed in that update.

@@ -19,8 +19,9 @@ change replaces that dependency.
 - `skills/parol6-movement-programs/`: portable program guidance/template.
 - `examples/showcase_final.py`: copy of the owner's saved demonstration.
 - `STL`, `BOM`, `Building instructions`, `Print table`, `PAROL6_URDF`, `Images`:
-  fabrication/model/reference assets. `STL/Done` is owner fabrication material,
-  not disposable merely because of its directory name.
+  fabrication/model/reference assets. Owner mechanical groups are organized
+  under `STL/ELBOW`, `STL/UPPER_ARM`, `STL/UTILITY` and `STL/WRIST`; the adapted
+  Octopus enclosure STEP file is under `STL/BASE`.
 
 ## Historical or alternative tools
 
