@@ -1,3 +1,7 @@
+> Subsystem/history reference. For current configuration and startup, use
+> [Current build](../../docs/CURRENT_BUILD.md) and [Setup](../../docs/SETUP.md).
+> Dated firmware versions and settings in this document describe that subsystem/revision.
+
 # Legacy quick motor tool exclusion
 
 The parent checkout's `quick_motor_step_gui` is a historical bench-only tool

@@ -210,12 +210,22 @@ class PlaybackController:
                 self._record_btn_tooltip = ui.tooltip("Start Recording")
             self.record_btn.mark("editor-record-btn")
 
+            ui.select(
+                {"joints": "Joint move", "cartesian": "Straight line"},
+                value=ui_state.capture_move_type,
+                on_change=lambda e: (
+                    setattr(ui_state, "capture_move_type", e.value),
+                    ui_state.editor_panel._update_capture_button(),
+                ),
+            ).props('dense outlined options-dense').classes('w-36').tooltip(
+                "How to reach the next captured point. Joint move saves all joint angles; straight line requires a reachable Cartesian path."
+            ).mark("editor-capture-mode")
             capture_btn = ui.button(
                 icon="camera_alt",
-                on_click=lambda: ui_state.editor_panel.capture_pose_at_cursor(),
+                on_click=lambda: ui_state.editor_panel.capture_new_point(),
             ).props("round dense unelevated")
             with capture_btn:
-                capture_tooltip = ui.tooltip("Capture Current Pose")
+                capture_tooltip = ui.tooltip("Add joint point; keeps the Ready return last")
             capture_btn.mark("editor-capture-pose")
             ui_state.capture_pose_tooltip = capture_tooltip
 

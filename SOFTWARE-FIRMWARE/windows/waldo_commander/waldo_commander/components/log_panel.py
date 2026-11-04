@@ -132,7 +132,7 @@ class LogPanelController:
             self._set_toggle_visual(True)
 
     def push(self, line: str) -> None:
-        if self.program_log:
+        if self.program_log and not self.program_log.client.is_deleted:
             self.program_log.push(line)
 
     def clear(self) -> None:

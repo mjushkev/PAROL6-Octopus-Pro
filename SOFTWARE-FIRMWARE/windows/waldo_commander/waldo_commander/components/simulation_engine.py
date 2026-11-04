@@ -26,6 +26,7 @@ from waldo_commander.services.programs import is_any_program_running
 from waldo_commander.state import (
     playback_coordination,
     simulation_state,
+    robot_state,
     ui_state,
 )
 
@@ -41,6 +42,36 @@ def default_python_snippet() -> str:
     """Initial pre-filled Python code. Bare RobotClient() follows the GUI's
     controller when run from the editor and the backend defaults standalone."""
     backend = ui_state.active_robot.backend_package
+    if backend == "parol6":
+        return '''import time
+import sys
+import math
+from parol6 import RobotClient
+from parol6.hardware_profile import PROFILE
+
+rbt = RobotClient()
+# Home and Ready manually before playback. Home is not the Cartesian work pose.
+preview_class = getattr(sys.modules.get(
+    "waldo_commander.services.path_preview_client"), "PathPreviewClient", ())
+if isinstance(rbt, preview_class):
+    rbt.teleport(list(PROFILE.default_work_pose_deg))
+else:
+    status = rbt.status()
+    if (status is None or not status.homed
+            or len(status.speeds) != 6
+            or any(not math.isfinite(v) or abs(v) > 0.01 for v in status.speeds)
+            or len(status.angles) != 6
+            or any(not math.isfinite(a) or abs(a-b) > 0.5
+                   for a,b in zip(status.angles, PROFILE.default_work_pose_deg))
+            or rbt.queue() != []):
+        rbt.close()
+        raise RuntimeError("Home, then Ready Cartesian; wait until stopped before playing.")
+
+# Capture or record moves below this line.
+
+# Return to Ready Cartesian
+rbt.move_j(angles=[0, 30, 30, 53, -170, 30], speed=0.5, accel=0.5, r=0, wait=True)
+'''
     return f"""import time
 from {backend} import RobotClient
 
@@ -75,6 +106,8 @@ class SimulationEngine:
     def __init__(self) -> None:
         self._simulation_debounce_timer: ui.timer | None = None
         self._debounce_delay: float = 1.0  # seconds of idle before running
+        self._attempted_homed: dict[str, bool] = {}
+        self._loading_run: object | None = None
 
     def cleanup(self) -> None:
         """Per-page cleanup — cancel any pending debounced simulation so it
@@ -108,21 +141,33 @@ class SimulationEngine:
         if not content:
             return None
 
+        # Record attempted inputs even on failure; otherwise the position timer
+        # endlessly retries the same rejected path after Play finishes.
+        tab = waldoctl.commander.programs.get(tab_id)
+        if tab is not None:
+            playback.snapshot_joints_to(tab)
+            self._attempted_homed[tab_id] = robot_state.homed
+
         loading = playback.sim_loading_progress
-        if loading:
+        loading_run = object()
+        self._loading_run = loading_run
+        if loading is not None:
             loading.visible = True
         try:
             error = await path_visualizer.update_path_visualization(
                 content, tab_id=tab_id
             )
         finally:
-            if loading:
-                loading.visible = False
+            # An older cancelled run may finish cleanup after its replacement
+            # starts. It must not hide the replacement's progress indicator.
+            if self._loading_run is loading_run:
+                self._loading_run = None
+                if loading is not None and not loading.is_deleted:
+                    loading.visible = False
 
-        # Snapshot robot position so check_position_changed doesn't re-trigger.
+        # Keep the starting snapshot. If the robot moved while planning, a
+        # preview of the old position must be regenerated once it is stationary.
         tab = waldoctl.commander.programs.get(tab_id) if tab_id else None
-        if tab and (error is None or error == UNCHANGED):
-            playback.snapshot_joints_to(tab)
 
         if error == UNCHANGED:
             return None
@@ -199,6 +244,8 @@ class SimulationEngine:
                 # per idle window, not on every keystroke.
                 tab = waldoctl.commander.programs.get(tab_id)
                 if tab and is_default_script(tab.source):
+                    playback.snapshot_joints_to(tab)
+                    self._attempted_homed[tab_id] = robot_state.homed
                     tab.dry_run.final_joints_rad = list(get_home_joints_rad())
                     tab.dry_run.path_segments = []
                     tab.dry_run.targets = []
@@ -244,6 +291,12 @@ class SimulationEngine:
         if not active_tab or active_tab.dry_run.last_sim_joints_deg is None:
             return
 
+        # Joint updates during homing cannot make a rejected preview valid.
+        # Retry once the home reference is established and the arm has stopped.
+        # Code edits still get their own preview (and may contain home()).
+        if not robot_state.homed or np.any(np.abs(robot_state.speeds) > 0.01):
+            return
+
         textarea = ui_state.active_textarea
         if not textarea or not textarea.value:
             return
@@ -251,7 +304,8 @@ class SimulationEngine:
         current_deg = waldoctl.commander.status.joints.angles.deg[
             : ui_state.active_robot.joints.count
         ]
-        if np.max(np.abs(current_deg - active_tab.dry_run.last_sim_joints_deg)) > 0.5:
+        if (np.max(np.abs(current_deg - active_tab.dry_run.last_sim_joints_deg)) > 0.5
+                or self._attempted_homed.get(active_tab.id) != robot_state.homed):
             self.schedule_debounced_simulation()
 
 

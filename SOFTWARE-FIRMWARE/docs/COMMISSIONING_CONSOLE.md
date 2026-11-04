@@ -1,3 +1,7 @@
+> Subsystem/history reference. For current configuration and startup, use
+> [Current build](../../docs/CURRENT_BUILD.md) and [Setup](../../docs/SETUP.md).
+> Dated firmware versions and settings in this document describe that subsystem/revision.
+
 # PAROL6 joint calibration release candidate
 
 Version `0.8.12-calibration-rc` provides direct-USB manual control, fixed raw

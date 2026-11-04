@@ -1,3 +1,7 @@
+> Subsystem/history reference. For current configuration and startup, use
+> [Current build](../../docs/CURRENT_BUILD.md) and [Setup](../../docs/SETUP.md).
+> Dated firmware versions and settings in this document describe that subsystem/revision.
+
 # Flash the output-disabled USB service core
 
 This procedure is prepared for a later, explicitly authorized physical step.

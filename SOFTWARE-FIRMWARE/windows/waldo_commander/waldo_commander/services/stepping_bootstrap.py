@@ -152,6 +152,15 @@ def main() -> None:
     except Exception:
         # Re-raise so the user script's traceback is preserved.
         raise
+    finally:
+        # Recorded scripts construct bare clients. Close their UDP transports
+        # before interpreter/event-loop shutdown, including on motion errors.
+        # Do not finalize queued motion from this failure cleanup path.
+        for wrapper in created_wrappers:
+            try:
+                wrapper.close()
+            except Exception as error:
+                print(f"Client cleanup failed: {error}", file=sys.stderr)
 
 
 if __name__ == "__main__":

@@ -97,9 +97,11 @@ if int(CONTROL_RATE_HZ) % int(STATUS_RATE_HZ) != 0:
 STATUS_BROADCAST_INTERVAL: int = int(CONTROL_RATE_HZ) // int(STATUS_RATE_HZ)
 
 # Max ticks to hold MOVE at trajectory endpoint waiting for Position_in to converge.
-# At 100Hz control rate, 20 ticks = 200ms. If the robot hasn't reached the target
-# by then, the segment completes anyway to avoid blocking the pipeline.
-SETTLE_MAX_TICKS: int = int(os.getenv("PAROL6_SETTLE_MAX_TICKS", "20"))
+# Allow for USB buffering and the firmware acceleration ramp. Failure to reach
+# the target must fail the command, never advance a program as if it completed.
+SETTLE_MAX_TICKS: int = max(1, int(os.getenv(
+    "PAROL6_SETTLE_MAX_TICKS", str(int(5.0 * CONTROL_RATE_HZ))
+)))
 
 # Loop timing tuning - busy threshold before deadline to switch from sleep to busy-wait
 BUSY_THRESHOLD_MS: float = float(os.getenv("PAROL6_BUSY_THRESHOLD_MS", "1.0"))
@@ -554,12 +556,14 @@ CART_LIN_JOG_MIN: float = CONTROL_RATE_HZ / 100  # mm/s (scales with control rat
 CART_ANG_JOG_MIN: float = 1.0  # deg/s
 
 # Per-joint IK safety margins (radians) - [min_margin, max_margin] per joint
-# Direction-aware: J3 backwards bend (max) is a trap, but inward (min) is safe
+# Owner-selected J3 Cartesian ceiling (2026-09-06), in sensor-home coordinates.
+# Derive its margin from the mapped hard bound; never expand a smaller profile.
+J3_CARTESIAN_MAX_RAD: float = float(np.deg2rad(90.0))
 IK_SAFETY_MARGINS_RAD: NDArray[np.float64] = np.array(
     [
         [0.0, 0.0],  # J1 - base rotation, symmetric
         [0.00, 0.05],  # J2 - shoulder, symmetric
-        [0.03, 0.8],  # J3 - elbow: min=inward (safe), max=backwards bend (TRAP)
+        [0.03, max(0.0, float(PAROL6_ROBOT.robot.qlim[1, 2]) - J3_CARTESIAN_MAX_RAD)],
         [0.0, 0.0],  # J4 - wrist, symmetric
         [0.0, 0.0],  # J5 - wrist, symmetric
         [0.03, 0.03],  # J6 - tool rotation, symmetric

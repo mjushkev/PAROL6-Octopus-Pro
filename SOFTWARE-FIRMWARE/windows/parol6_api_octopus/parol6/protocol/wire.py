@@ -9,7 +9,7 @@ This module contains all protocol definitions:
 Wire format uses msgpack arrays with integer type codes:
 - OK:       MsgType.OK (just the integer)
 - ERROR:    [MsgType.ERROR, message]
-- STATUS:   [MsgType.STATUS, pose, angles, speeds, io, action_current, action_state, joint_en, cart_en_wrf, cart_en_trf, executing_index, completed_index, last_checkpoint, error, queued_segments, queued_duration, action_params, tool_status, tcp_speed, simulator_active, collision_active, collision_pairs, scene_epoch, accepted_index, homed]
+- STATUS:   [MsgType.STATUS, pose, angles, speeds, io, action_current, action_state, joint_en, cart_en_wrf, cart_en_trf, executing_index, completed_index, last_checkpoint, error, queued_segments, queued_duration, action_params, tool_status, tcp_speed, simulator_active, collision_active, collision_pairs, scene_epoch, accepted_index, homed, home_sensor_bits, home_sensor_valid, home_sensor_raw_available]
 - RESPONSE: [MsgType.RESPONSE, query_type, value]
 - COMMAND:  [CmdType.XXX, ...params]
 """
@@ -24,7 +24,7 @@ import numpy as np
 import ormsgpack
 from numba import njit
 
-from parol6.config import LIMITS
+from parol6.config import LIMITS, deg_to_steps_scalar, steps_to_deg_scalar
 from waldoctl import ActionState, ToolStatus
 from waldoctl.tools import ToolState
 
@@ -240,15 +240,30 @@ class MoveJCmd(
             raise ValueError("MOVEJ requires only one of duration or speed")
         _check_speed_accel(self.speed, self.accel)
         if not self.rel:
+            angles = list(self.angles)
             for i in range(6):
+                lo, hi = LIMITS.joint.position.deg[i]
+                value = angles[i]
+                if np.isfinite(value) and (value < lo or value > hi):
+                    bound = float(lo if value < lo else hi)
+                    # Status reports whole motor steps. At a decimal limit its
+                    # round-trip angle can lie just outside the declared range.
+                    # Accept only floating-point noise or that exact boundary
+                    # step, not a general tolerance that expands joint travel.
+                    boundary_feedback = steps_to_deg_scalar(
+                        deg_to_steps_scalar(bound, i), i
+                    )
+                    if abs(value - bound) <= 1e-9 or abs(value - boundary_feedback) <= 1e-9:
+                        angles[i] = bound
                 if not (
                     LIMITS.joint.position.deg[i, 0]
-                    <= self.angles[i]
+                    <= angles[i]
                     <= LIMITS.joint.position.deg[i, 1]
                 ):
                     raise ValueError(
                         f"Joint {i + 1} target ({self.angles[i]:.1f} deg) is out of range"
                     )
+            msgspec.structs.force_setattr(self, "angles", angles)
 
 
 class MoveJPoseCmd(
@@ -520,7 +535,7 @@ class EstopCmd(
 ):
     """ESTOP: [CmdType.ESTOP] — protective stop: stop all motion and latch disabled until RESET."""
 
-    pass
+    release_motors: bool = False
 
 
 class StopCmd(
@@ -1002,6 +1017,7 @@ class StatusResultStruct(
     speeds: list[float]
     io: list[int]
     tool_status: list
+    homed: bool = False
 
 
 class LoopStatsResultStruct(
@@ -1361,6 +1377,9 @@ def pack_status(
     scene_epoch: int = 0,
     accepted_index: int = -1,
     homed: bool = True,
+    home_sensor_bits: int = 0,
+    home_sensor_valid: bool = False,
+    home_sensor_raw_available: bool = False,
 ) -> bytes:
     """Pack a status broadcast message.
 
@@ -1405,6 +1424,9 @@ def pack_status(
             scene_epoch,
             accepted_index,
             homed,
+            home_sensor_bits,
+            home_sensor_valid,
+            home_sensor_raw_available,
         ),
         option=ormsgpack.OPT_SERIALIZE_NUMPY,
     )
@@ -1452,6 +1474,12 @@ class StatusBuffer:
     # All joints homed. True from producers that predate the field (permissive:
     # old servers gate nothing, so claiming unhomed would be a false alarm).
     homed: bool = True
+    # P6B1 home-input word: low byte is debounced levels, high byte raw levels.
+    # Validity and raw support are explicit because older firmware only reports
+    # debounced inputs and older status producers omit these appended fields.
+    home_sensor_bits: int = 0
+    home_sensor_valid: bool = False
+    home_sensor_raw_available: bool = False
     # Built once in __post_init__, aliasing the two enable arrays the decoder
     # mutates in place.
     cart_en: dict[str, np.ndarray] = field(init=False, repr=False, compare=False)
@@ -1498,6 +1526,9 @@ class StatusBuffer:
             scene_epoch=self.scene_epoch,
             accepted_index=self.accepted_index,
             homed=self.homed,
+            home_sensor_bits=self.home_sensor_bits,
+            home_sensor_valid=self.home_sensor_valid,
+            home_sensor_raw_available=self.home_sensor_raw_available,
         )
 
 
@@ -1510,7 +1541,8 @@ def decode_status_bin_into(data: bytes, buf: StatusBuffer) -> bool:
                      error, queued_segments, queued_duration, action_params,
                      tool_status_tuple, tcp_speed, simulator_active,
                      collision_active, collision_pairs, scene_epoch,
-                     accepted_index, homed]
+                     accepted_index, homed, home_sensor_bits,
+                     home_sensor_valid, home_sensor_raw_available]
 
     Args:
         data: Raw msgpack bytes
@@ -1582,6 +1614,9 @@ def decode_status_bin_into(data: bytes, buf: StatusBuffer) -> bool:
             buf.scene_epoch = int(msg[22])
         buf.accepted_index = int(msg[23]) if len(msg) > 23 else -1
         buf.homed = bool(msg[24]) if len(msg) > 24 else True
+        buf.home_sensor_bits = int(msg[25]) & 0xFFFF if len(msg) > 25 else 0
+        buf.home_sensor_valid = bool(msg[26]) if len(msg) > 26 else False
+        buf.home_sensor_raw_available = bool(msg[27]) if len(msg) > 27 else False
 
         return True
     except Exception as e:

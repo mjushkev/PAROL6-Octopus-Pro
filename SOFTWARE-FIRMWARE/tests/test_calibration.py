@@ -29,7 +29,7 @@ class CalibrationTests(unittest.TestCase):
                  item.minimum_deg, item.maximum_deg),
                 values,
             )
-        self.assertEqual(self.calibration.by_id["J5"].post_home_standby_deg, -130.0)
+        self.assertEqual(self.calibration.by_id["J5"].post_home_standby_deg, -50.0)
         for joint in ("J1", "J2", "J3", "J4", "J6"):
             self.assertIsNone(self.calibration.by_id[joint].post_home_standby_deg)
 

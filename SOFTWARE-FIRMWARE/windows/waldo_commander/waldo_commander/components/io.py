@@ -5,6 +5,7 @@ import waldoctl
 from nicegui import ui
 from waldoctl import RobotClient
 
+from waldo_commander.components.joint_sensors import JointSensorIndicators
 from waldo_commander.services.control_lease import require_browser_control
 from waldo_commander.services.motion_recorder import motion_recorder
 from waldo_commander.state import ui_state
@@ -17,6 +18,11 @@ class IoPage:
 
     def __init__(self, client: RobotClient) -> None:
         self.client = client
+        self._joint_sensors = JointSensorIndicators()
+
+    def set_visible(self, visible: bool) -> None:
+        """Only refresh the joint indicators while the I/O tab is visible."""
+        self._joint_sensors.set_visible(visible)
 
     async def set_output(self, index: int, state: int) -> None:
         """Set digital output via the robot client (0-based index)."""
@@ -37,7 +43,11 @@ class IoPage:
 
         io = waldoctl.commander.status.io
         with ui.column().classes("gap-2"):
-            with ui.row().classes("items-center gap-4"):
+            self._joint_sensors.build()
+
+            ui.separator()
+
+            with ui.row().classes("items-center gap-x-4 gap-y-2 flex-wrap"):
                 for i in range(n_in):
                     (
                         ui.label(f"INPUT {i + 1}: -")

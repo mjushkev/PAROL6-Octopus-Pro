@@ -198,7 +198,7 @@ class TestRuckigExecution:
 
         # Create params struct with speed (duration=0 means use speed)
         params = MoveJCmd(
-            angles=[10.0, -50.0, 180.0, 15.0, 10.0, 5.0],
+            angles=[10.0, 20.0, 30.0, 15.0, -140.0, 5.0],
             speed=0.5,
             accel=0.5,
         )

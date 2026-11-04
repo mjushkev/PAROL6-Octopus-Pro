@@ -1,3 +1,7 @@
+> Subsystem/history reference. For current configuration and startup, use
+> [Current build](../../docs/CURRENT_BUILD.md) and [Setup](../../docs/SETUP.md).
+> Dated firmware versions and settings in this document describe that subsystem/revision.
+
 # Safety case notes — development baseline
 
 This software is not a safety-rated controller. The physical E-stop and a

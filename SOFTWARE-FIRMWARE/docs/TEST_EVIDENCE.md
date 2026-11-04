@@ -1,3 +1,7 @@
+> Subsystem/history reference. For current configuration and startup, use
+> [Current build](../../docs/CURRENT_BUILD.md) and [Setup](../../docs/SETUP.md).
+> Dated firmware versions and settings in this document describe that subsystem/revision.
+
 # Test evidence
 
 ## 2026-08-09 — first simulation milestone

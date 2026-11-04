@@ -131,7 +131,8 @@ class ScriptExecutionController:
         if tab is not None:
             tab.log.append(LogEntry(timestamp=time.time(), stream=stream, text=line))
         if tab is not None and tab.id == waldoctl.commander.programs.active_id:
-            if ui_client is not None:
+            ui_client = self._ui_client or ui_client
+            if ui_client is not None and not ui_client.is_deleted:
                 with ui_client:
                     log_panel.push(line)
             else:
@@ -168,6 +169,19 @@ class ScriptExecutionController:
 
             textarea = ui_state.active_textarea
             content = textarea.value if textarea else ""
+            # Catch invalid editor content before creating a robot subprocess.
+            try:
+                compile(content, filename, "exec")
+            except SyntaxError as error:
+                ui.notify(
+                    f"Cannot run {filename}: line {error.lineno}: {error.msg}. "
+                    "Fix the editor code; its path preview also needs valid Python.",
+                    color="negative", timeout=10000,
+                )
+                return
+            # Stop pending/background preview CPU work before physical execution.
+            from waldo_commander.components.simulation_engine import simulation
+            simulation.cleanup()
             assert self._program_dir is not None, "program_dir not set"
             runtime_dir = self._program_dir / ".runtime"
             script_path = runtime_dir / filename

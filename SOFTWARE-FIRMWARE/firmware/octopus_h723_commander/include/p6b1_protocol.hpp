@@ -30,6 +30,7 @@ enum class MessageType : std::uint8_t {
   set_j1_home_mode = 10U,
   io = 11U,
   finish = 12U,
+  hold_stop = 13U,
   error = 255U,
 };
 
@@ -41,11 +42,19 @@ enum Capability : std::uint32_t {
   owner_profile = 1U << 4U,
   j1_manual_auto_home = 1U << 5U,
   graceful_finish_hold = 1U << 6U,
+  active_home_direction_guard = 1U << 7U,
+  gravity_hold_recovery = 1U << 8U,
+  idle_reference_retention = 1U << 9U,
+  timed_sample_playback = 1U << 10U,
+  home_failure_diagnostics = 1U << 11U,
+  boundary_stop_retention = 1U << 12U,
 };
 
 constexpr std::uint32_t kRequiredCapabilities =
     buffered_absolute_steps | crc32c | priority_stop | queue_watchdog |
-    owner_profile | j1_manual_auto_home | graceful_finish_hold;
+    owner_profile | j1_manual_auto_home | graceful_finish_hold |
+    active_home_direction_guard | gravity_hold_recovery | idle_reference_retention |
+    timed_sample_playback | boundary_stop_retention;
 
 enum ControllerState : std::uint32_t {
   idle = 1U << 0U,
@@ -55,6 +64,7 @@ enum ControllerState : std::uint32_t {
   fault = 1U << 4U,
   homed = 1U << 5U,
   motors_enabled = 1U << 6U,
+  boundary_stopped = 1U << 7U,
 };
 
 enum Fault : std::uint32_t {

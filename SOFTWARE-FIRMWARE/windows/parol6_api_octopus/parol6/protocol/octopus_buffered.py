@@ -41,6 +41,7 @@ class MessageType(IntEnum):
     SET_J1_HOME_MODE = 10
     IO = 11
     FINISH = 12
+    HOLD_STOP = 13
     ERROR = 255
 
 
@@ -52,6 +53,12 @@ class Capability(IntFlag):
     OWNER_PROFILE = 1 << 4
     J1_MANUAL_AUTO_HOME = 1 << 5
     GRACEFUL_FINISH_HOLD = 1 << 6
+    ACTIVE_HOME_DIRECTION_GUARD = 1 << 7
+    GRAVITY_HOLD_RECOVERY = 1 << 8
+    IDLE_REFERENCE_RETENTION = 1 << 9
+    TIMED_SAMPLE_PLAYBACK = 1 << 10
+    HOME_FAILURE_DIAGNOSTICS = 1 << 11
+    BOUNDARY_STOP_RETENTION = 1 << 12
 
 
 REQUIRED_CAPABILITIES = (
@@ -62,6 +69,11 @@ REQUIRED_CAPABILITIES = (
     | Capability.OWNER_PROFILE
     | Capability.J1_MANUAL_AUTO_HOME
     | Capability.GRACEFUL_FINISH_HOLD
+    | Capability.ACTIVE_HOME_DIRECTION_GUARD
+    | Capability.GRAVITY_HOLD_RECOVERY
+    | Capability.IDLE_REFERENCE_RETENTION
+    | Capability.TIMED_SAMPLE_PLAYBACK
+    | Capability.BOUNDARY_STOP_RETENTION
 )
 
 
@@ -73,6 +85,7 @@ class ControllerState(IntFlag):
     FAULT = 1 << 4
     HOMED = 1 << 5
     MOTORS_ENABLED = 1 << 6
+    BOUNDARY_STOPPED = 1 << 7
 
 
 class Fault(IntFlag):
@@ -86,6 +99,63 @@ class Fault(IntFlag):
     WATCHDOG = 1 << 6
     LIMIT = 1 << 7
     ESTOP = 1 << 8
+
+
+@dataclass(frozen=True)
+class HomeFaultContext:
+    """Joint and homing phase recorded with a latched firmware limit fault."""
+
+    joint: int = 0
+    phase: int = 0
+    stage: int = 0
+    reason: int = 0
+
+    @classmethod
+    def decode(cls, encoded: int) -> "HomeFaultContext":
+        return cls(
+            joint=encoded & 0x07,
+            phase=(encoded >> 3) & 0x07,
+            stage=(encoded >> 6) & 0x03,
+            reason=(encoded >> 8) & 0xFF,
+        )
+
+    def encode(self) -> int:
+        return (
+            (self.joint & 0x07)
+            | ((self.phase & 0x07) << 3)
+            | ((self.stage & 0x03) << 6)
+            | ((self.reason & 0xFF) << 8)
+        )
+
+    @property
+    def phase_name(self) -> str:
+        return {
+            0: "preflight",
+            1: "initial backoff",
+            2: "fast seek",
+            3: "latch backoff",
+            4: "backoff margin",
+            5: "slow seek",
+            6: "final clear",
+            7: "post-home standby",
+        }.get(self.phase, f"phase {self.phase}")
+
+    @property
+    def reason_name(self) -> str:
+        return {
+            0: "unspecified failure",
+            1: "home preflight failed",
+            2: "active switch did not release within 30 degrees",
+            3: "switch was not found within the calibrated joint travel",
+            4: "switch did not clear during backoff",
+            5: "slow latch was not found within 3 degrees",
+            6: "J4 switch did not clear",
+            7: "J5 post-home standby failed",
+            8: "controller host timeout",
+            9: "auxiliary stop changed state",
+            10: "homing ended unexpectedly",
+            11: "stored J2 switch direction or polarity does not match this robot",
+        }.get(self.reason, f"failure code {self.reason}")
 
 
 class ErrorCode(IntEnum):
@@ -297,6 +367,23 @@ class Status:
             int(self.state), int(self.faults), *self.positions_steps,
             *self.speeds_steps_s, self.sensor_bits, self.io_bits
         )
+
+    @property
+    def stable_sensor_bits(self) -> int:
+        """Debounced electrical levels for sensor inputs 1 through 8."""
+        return self.sensor_bits & 0xFF
+
+    @property
+    def raw_sensor_bits(self) -> int:
+        """Instantaneous electrical levels for sensor inputs 1 through 8."""
+        return (self.sensor_bits >> 8) & 0xFF
+
+    @property
+    def home_fault_context(self) -> HomeFaultContext:
+        # The final 16-bit STATUS word was reserved and always zero in v1.
+        # Keep its wire slot/name for compatibility while decoding its new
+        # optional homing-diagnostic meaning.
+        return HomeFaultContext.decode(self.io_bits)
 
     @classmethod
     def decode(cls, payload: bytes | bytearray | memoryview) -> "Status":

@@ -115,6 +115,12 @@ _CATALOG: dict[int, _ErrorTemplate] = {
         effect="Command aborted. Robot stopped.",
         remedy="Check robot state. May need to re-home.",
     ),
+    ErrorCode.MOTN_LIMIT_REACHED: _ErrorTemplate(
+        title="Movement limit reached",
+        cause="Motion stopped at a calibrated boundary.",
+        effect="Remaining program moves cancelled. Position and motor hold retained.",
+        remedy="Jog away from the limit; homing is not required.",
+    ),
     ErrorCode.MOTN_NOT_HOMED: _ErrorTemplate(
         title="Robot not homed",
         cause=(

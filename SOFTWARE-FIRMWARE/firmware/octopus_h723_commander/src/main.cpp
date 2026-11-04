@@ -10,6 +10,9 @@
 #include <cstring>
 
 #include "calibration_store.hpp"
+#include "home_direction_guard.hpp"
+#include "home_fault_context.hpp"
+#include "stream_limits.hpp"
 #include "p6b1_protocol.hpp"
 
 #ifndef PAROL6_FIRMWARE_VERSION
@@ -25,12 +28,11 @@ constexpr std::uint32_t kTmcBaud = 115200U;
 constexpr std::array<std::uint16_t, 6> kRunCurrentMa = {
     0U, 0U, 700U, 700U, 700U, 450U};
 constexpr std::uint16_t kMicrosteps = 16U;
-// J1/J2 Servo42Cs run MStep=32 in CR_OPEN. These pulse ceilings map the same
-// 36 deg/s, 96 deg/s^2 owner envelope used by J3-J6 into the measured
-// pulses-per-degree values (J1=114, J2=356). An 8 us STEP pulse is comfortably
-// below the fastest 12.816 kHz command while remaining conservative for the
-// opto-less 3.3 V logic input.
-constexpr std::array<float, 2> kServoMaximumPulseRate = {4104.0F, 12816.0F};
+// J1/J2 Servo42Cs run MStep=32 in CR_OPEN. These pulse ceilings match the
+// owner-selected 45 deg/s motion envelope used by the host planner and J3-J6
+// (J1=5130 pulses/s, J2=16020 pulses/s). An 8 us STEP pulse remains below the
+// Servo42C command rate while preserving the opto-less 3.3 V logic interface.
+constexpr std::array<float, 2> kServoMaximumPulseRate = {5130.0F, 16020.0F};
 constexpr float kJ2MaximumPulseAcceleration = 34176.0F;
 constexpr std::uint16_t kServoPulseWidthUs = 8U;
 constexpr std::uint16_t kTmcPulseWidthUs = 8U;
@@ -41,7 +43,7 @@ constexpr std::size_t kLineCapacity = 127U;
 constexpr std::uint8_t kDebounceSamples = 8U;
 constexpr std::uint32_t kHostMotionTimeoutMs = 2000U;
 constexpr std::uint32_t kP6b1WatchdogMs = 250U;
-constexpr std::uint32_t kP6b1ProfileCrc32c = 0x9B9E50DAU;
+constexpr std::uint32_t kP6b1ProfileCrc32c = 0x9B106D49U;
 constexpr std::size_t kP6b1QueueCapacity = 512U;
 constexpr std::uint32_t kP6b1StatusPeriodMs = 20U;
 constexpr std::uint32_t kMotorHoldTimeoutMs = 2000U;
@@ -52,7 +54,11 @@ constexpr std::int32_t kDirectionDiscoveryJogMilliDegrees = 2000;
 constexpr std::int32_t kMaximumHoldTravelMilliDegrees = 45000;
 constexpr std::int32_t kMinimumHoldSpeedMilliDegreesPerSecond = 3000;
 constexpr std::int32_t kMaximumHoldSpeedMilliDegreesPerSecond = 45000;
-constexpr std::int32_t kHomeSeekMilliDegrees = 90000;
+// Gentle is 6 deg/s: 2x commands 12 deg/s for homing travel. Keep the
+// precision phases at their prior rates and leave phase acceleration unchanged.
+constexpr float kHomeSpeedScale = 2.00F;
+constexpr float kHomePrecisionSpeedScale = 1.20F;
+constexpr std::int32_t kHomeSeekMilliDegrees = 270000;
 constexpr std::int32_t kHomeInitialReleaseMilliDegrees = 30000;
 constexpr std::int32_t kHomeBackoffMilliDegrees = 5000;
 constexpr std::int32_t kHomeMarginMilliDegrees = 500;
@@ -64,15 +70,15 @@ constexpr std::int32_t kJ6HardMinimumMilliDegrees = -180000;
 constexpr std::int32_t kJ6HardMaximumMilliDegrees = 180000;
 constexpr bool kJ6SensorHomeEnabled = false;
 constexpr std::size_t kJ5Axis = 4U;
-constexpr std::int32_t kJ5PostHomeStandbyMilliDegrees = -130000;
+constexpr std::int32_t kJ5PostHomeStandbyMilliDegrees = -50000;
 constexpr std::uint32_t kMinimumCoordinatedDurationMs = 500U;
 constexpr std::uint32_t kMaximumCoordinatedDurationMs = 60000U;
-// Owner-selected 80% motion stage for all joints: 80% of the reviewed
+// Owner-selected 100% motion stage for all joints: the owner-selected
 // 45 deg/s and 120 deg/s^2 reference envelope.
 constexpr std::array<float, 6> kCoordinatedMaximumDegreesPerSecond = {
-    36.0F, 36.0F, 36.0F, 36.0F, 36.0F, 36.0F};
+    45.0F, 45.0F, 45.0F, 45.0F, 45.0F, 45.0F};
 constexpr std::array<float, 6> kCoordinatedMaximumAccelerationDegreesPerSecond2 = {
-    96.0F, 96.0F, 96.0F, 96.0F, 96.0F, 96.0F};
+    120.0F, 120.0F, 120.0F, 120.0F, 120.0F, 120.0F};
 
 constexpr std::array<std::uint32_t, 6> kStepPins = {
     PF13, PG0, PF11, PG4, PF9, PC13};
@@ -184,6 +190,7 @@ bool coordinated_hold_active = false;
 std::array<bool, 6> coordinated_hold_initial_sensors{};
 std::array<bool, 2> coordinated_hold_initial_other_stops{};
 bool motor_hold_active = false;
+std::array<bool, 6> axis_enabled{};
 std::size_t motor_hold_axis = 0U;
 bool motor_hold_initial_axis_sensor = true;
 std::array<bool, 2> motor_hold_initial_other_stops{};
@@ -198,6 +205,7 @@ std::uint32_t p6_last_contact_ms = 0U;
 std::uint32_t p6_last_status_ms = 0U;
 std::uint32_t p6_next_setpoint_us = 0U;
 std::uint16_t p6_period_us = 10000U;
+parol6::StreamLimits p6_stream_limits;
 bool p6_handshake_complete = false;
 bool p6_binary_session = false;
 bool p6_motion_running = false;
@@ -205,8 +213,10 @@ bool p6_finish_requested = false;
 std::uint32_t p6_queue_empty_since_ms = 0U;
 bool p6_j1_auto_home = false;
 bool p6_home_sequence_active = false;
-std::array<std::size_t, 6> p6_home_order = {0U, 1U, 2U, 3U, 5U, 4U};
+constexpr std::array<std::uint8_t, 2> p6_home_groups = {0x03U, 0x3CU};
+std::array<MotionTask, 6> p6_home_tasks{};
 std::size_t p6_home_index = 0U;
+std::uint16_t p6_home_fault_context = 0U;
 std::array<bool, 6> p6_initial_sensors{};
 std::array<bool, 2> p6_initial_other_stops{};
 IWDG_HandleTypeDef hardware_watchdog{};
@@ -361,6 +371,7 @@ void set_servo_enable(std::size_t axis, bool enabled) {
 }
 
 void disable_axis(std::size_t axis) {
+  axis_enabled[axis] = false;
   if (axis < 2U) {
     set_servo_enable(axis, false);
     digitalWrite(kStepPins[axis], HIGH);
@@ -371,6 +382,7 @@ void disable_axis(std::size_t axis) {
 }
 
 void enable_axis(std::size_t axis) {
+  axis_enabled[axis] = true;
   if (axis < 2U) set_servo_enable(axis, true);
   else digitalWrite(kEnablePins[axis], LOW);
 }
@@ -398,7 +410,12 @@ void configure_owner_servo_interfaces() {
 }
 
 void sample_sensors();
+void p6_latch_fault(std::uint32_t fault_code);
 void end_motion(const char* result);
+bool home_sensor_active(std::size_t axis);
+parol6::p6b1::HomeFailureReason p6_home_failure_reason(const char* result);
+void p6_record_home_failure(std::size_t axis, HomePhase phase,
+                            parol6::p6b1::HomeFailureReason reason);
 void error(const char* code);
 void service_coordinated();
 
@@ -569,6 +586,17 @@ void print_tmc_result(std::size_t axis, bool ready, std::uint8_t connection,
 
 bool preflight_axis(std::size_t axis) {
   if (axis < 2U) return servo_gate_open[axis];
+  // Re-homing an energized gravity joint must not momentarily disable it to
+  // reconfigure a driver already initialized during startup/first homing.
+  if (p6_binary_session && axis_enabled[axis]) {
+    auto& driver = *tmc_drivers[axis - 2U];
+    const bool ready = driver.test_connection() == 0U &&
+           driver.version() == kExpectedTmcVersion &&
+           !driver.ot() && !driver.s2ga() && !driver.s2gb() &&
+           !driver.s2vsa() && !driver.s2vsb();
+    if (!ready) disable_axis(axis);  // Never insist on hold through a driver fault.
+    return ready;
+  }
   std::uint8_t connection = 0U;
   std::uint8_t version = 0U;
   std::uint32_t status = 0U;
@@ -578,15 +606,17 @@ bool preflight_axis(std::size_t axis) {
 }
 
 void apply_profile(std::size_t axis, const MotionProfile& profile,
-                   float speed_scale = 1.0F) {
+                   float speed_scale = 1.0F,
+                   float acceleration_scale = -1.0F) {
   auto& stepper = *steppers[axis];
+  if (acceleration_scale < 0.0F) acceleration_scale = speed_scale;
   float maximum_pulse_rate = profile.max_degrees_per_second * speed_scale *
                              kPulsesPerDegree[axis];
   if (axis < 2U && maximum_pulse_rate > kServoMaximumPulseRate[axis]) {
     maximum_pulse_rate = kServoMaximumPulseRate[axis];
   }
   stepper.setMaxSpeed(maximum_pulse_rate);
-  float acceleration = profile.acceleration_degrees_per_second2 * speed_scale *
+  float acceleration = profile.acceleration_degrees_per_second2 * acceleration_scale *
                        kPulsesPerDegree[axis];
   if (axis == 1U && acceleration > kJ2MaximumPulseAcceleration) {
     acceleration = kJ2MaximumPulseAcceleration;
@@ -617,7 +647,7 @@ void apply_hold_profile(std::size_t axis, std::int32_t speed_mdeg_per_second,
 void print_ready() {
   Serial.print("PAROL6_MOTION_RC_READY version=" PAROL6_FIRMWARE_VERSION
                " board=OCTOPUS_PRO_V1_1_H723 joints=6 stops=8 adc=5 "
-               "servo_signal=push_pull_3v3 servo_clock_max_hz=J1:4104,J2:12816 "
+               "servo_signal=push_pull_3v3 servo_clock_max_hz=J1:5130,J2:16020 "
                "servo_pulse_us=8 profiles=GENTLE,NORMAL,BRISK "
                "j2_accel_max_pulses_s2=34176 "
                "servo42c_recommended_ma=J1:1600,J2:1800 servo42c_max_ma=2000 "
@@ -626,13 +656,15 @@ void print_ready() {
                "coordinated_move=all_joints_shared_trapezoid "
                "coordinated_speed_cap_percent=80 all_joint_speed_cap=1 "
                "coordinated_hold=host_supervised "
-               "home_sequence=J2,J3,J4,J6,J5 "
-               "j5_post_home_standby_mdeg=-130000 "
+               "home_sequence=J1+J2,J3+J4+J5+J6 "
+               "j5_post_home_standby_mdeg=-50000 "
                "mechanical_home_map=J2:PG10,J3:PG12,J5:PG9 "
                "home_limits=J2:J3:auto_zero_boundary "
                "j4_home=positive_clear_then_zero_min "
                "home_style=standard_two_pass_adapted "
-               "home_seek_max_mdeg=90000 "
+               "home_speed_percent=200 home_travel_mdeg_s=12000 "
+               "home_latch_mdeg_s=2520 home_acceleration_percent=100 "
+               "home_seek_max_mdeg=270000 "
                "home_initial_release_max_mdeg=30000 "
                "j1_home=sensor_or_manual_temporary "
                "j1_limits_mdeg=-230000:35000 "
@@ -829,8 +861,56 @@ const MotionProfile* parse_profile(const char* text) {
 void stop_stepper_now(std::size_t axis) {
   auto& stepper = *steppers[axis];
   const long position = stepper.currentPosition();
-  disable_axis(axis);
+  // Native homing must retain support between passes and after each joint.
+  if (!p6_binary_session) disable_axis(axis);
   stepper.setCurrentPosition(position);
+}
+
+parol6::p6b1::HomeFailureReason p6_home_failure_reason(const char* result) {
+  using parol6::p6b1::HomeFailureReason;
+  if (result == nullptr) return HomeFailureReason::unexpected_end;
+  if (std::strcmp(result, "owner_home_configuration_mismatch") == 0) {
+    return HomeFailureReason::owner_configuration_mismatch;
+  }
+  if (std::strcmp(result, "sensor_stuck_active_30deg") == 0) {
+    return HomeFailureReason::active_start_not_released;
+  }
+  if (std::strcmp(result, "sensor_not_found_within_joint_search_bound") == 0) {
+    return HomeFailureReason::sensor_not_found;
+  }
+  if (std::strcmp(result, "sensor_failed_to_clear") == 0) {
+    return HomeFailureReason::sensor_failed_to_clear;
+  }
+  if (std::strcmp(result, "latch_not_found_3deg") == 0) {
+    return HomeFailureReason::latch_not_found;
+  }
+  if (std::strcmp(result, "j4_sensor_stuck_active_30deg") == 0) {
+    return HomeFailureReason::j4_clear_failed;
+  }
+  if (std::strncmp(result, "j5_", 3U) == 0) {
+    return HomeFailureReason::j5_standby_failed;
+  }
+  if (std::strcmp(result, "host_timeout") == 0) {
+    return HomeFailureReason::host_timeout;
+  }
+  if (std::strcmp(result, "aux_stop_abort") == 0) {
+    return HomeFailureReason::auxiliary_stop;
+  }
+  return HomeFailureReason::unexpected_end;
+}
+
+void p6_record_home_failure(
+    std::size_t axis, HomePhase phase,
+    parol6::p6b1::HomeFailureReason reason) {
+  if (axis >= 6U) return;
+  const std::uint8_t stage = p6_home_index < p6_home_groups.size()
+      ? static_cast<std::uint8_t>(p6_home_index + 1U) : 0U;
+  p6_home_fault_context = parol6::p6b1::encode_home_fault_context({
+      static_cast<std::uint8_t>(axis + 1U),
+      static_cast<std::uint8_t>(phase),
+      stage,
+      reason,
+  });
 }
 
 void end_motion(const char* result) {
@@ -872,6 +952,11 @@ void end_motion(const char* result) {
   }
   const std::size_t axis = motion.axis;
   const MotionKind finished_kind = motion.kind;
+  if (finished_kind == MotionKind::home &&
+      std::strcmp(result, "complete") != 0) {
+    p6_record_home_failure(axis, motion.home_phase,
+                           p6_home_failure_reason(result));
+  }
   stop_stepper_now(axis);
   if (!p6_binary_session) {
     Serial.print(finished_kind == MotionKind::home ? "PAROL6_HOME" :
@@ -898,6 +983,10 @@ void abort_motion(const char* reason) {
 }
 
 void error(const char* code) {
+  if (p6_binary_session) {
+    p6_latch_fault(parol6::p6b1::limit);
+    return;
+  }
   abort_motion("protocol_abort");
   release_motor_hold("protocol_abort");
   release_coordinated_hold("protocol_abort");
@@ -912,21 +1001,25 @@ void error(const char* code) {
 
 void prepare_raw_move(std::size_t axis, std::int32_t raw_millidegrees,
                       const MotionProfile& profile,
-                      float speed_scale = 1.0F) {
+                      float speed_scale = 1.0F,
+                      float acceleration_scale = -1.0F) {
   auto& stepper = *steppers[axis];
-  apply_profile(axis, profile, speed_scale);
+  apply_profile(axis, profile, speed_scale, acceleration_scale);
+  const bool was_enabled = axis_enabled[axis];
   enable_axis(axis);
-  delay(20);
+  // Settling is needed only at enable, not during each concurrent home phase.
+  if (!was_enabled) delay(20);
   stepper.move(millidegrees_to_steps(axis, raw_millidegrees));
 }
 
 void prepare_logical_move(std::size_t axis,
                           std::int32_t logical_millidegrees,
                           const MotionProfile& profile,
-                          float speed_scale = 1.0F) {
+                          float speed_scale = 1.0F,
+                          float acceleration_scale = -1.0F) {
   prepare_raw_move(axis,
                    logical_to_raw_millidegrees(axis, logical_millidegrees),
-                   profile, speed_scale);
+                   profile, speed_scale, acceleration_scale);
 }
 
 void start_jog(std::size_t axis, bool positive, std::int32_t millidegrees,
@@ -1080,6 +1173,21 @@ bool coordinated_home_sensor_guard_enabled(std::size_t axis) {
   return axis <= kJ5Axis;
 }
 
+bool home_sensor_asserted(std::size_t axis) {
+  // Assert immediately at the pin; require the debouncer to confirm release.
+  return (digitalRead(kHomePins[axis]) != LOW) == home_active_level[axis] ||
+         home_sensor_active(axis);
+}
+
+bool active_home_direction_blocked(std::size_t axis) {
+  auto& stepper = *steppers[axis];
+  return parol6::home_direction_blocked(
+      coordinated_home_sensor_guard_enabled(axis),
+      (digitalRead(kHomePins[axis]) != LOW) == home_active_level[axis],
+      home_sensor_active(axis), home_direction_positive[axis],
+      stepper.distanceToGo(), stepper.speed());
+}
+
 bool home_boundary_is_minimum(std::size_t axis) {
   if (has_automatic_home_boundary(axis)) {
     return automatic_home_boundary_is_minimum(axis);
@@ -1139,6 +1247,18 @@ void print_home_phase(std::size_t axis, const char* phase) {
   Serial.print("\r\n");
 }
 
+std::int32_t home_seek_limit_millidegrees(std::size_t axis) {
+  // A 270-degree ceiling is not permission to give a short-travel joint
+  // 270 degrees of blind travel. Allow its calibrated span plus the existing
+  // 5-degree switch backoff allowance, without changing any soft limit.
+  const auto& joint = calibration_record.joints[axis];
+  if (!minimum_is_set(axis) || !maximum_is_set(axis)) return 0;
+  const auto span = joint.maximum_millidegrees - joint.minimum_millidegrees;
+  if (span <= 0) return 0;
+  return span + kHomeBackoffMilliDegrees < kHomeSeekMilliDegrees
+      ? span + kHomeBackoffMilliDegrees : kHomeSeekMilliDegrees;
+}
+
 void start_home_phase(HomePhase phase) {
   const std::size_t axis = motion.axis;
   motion.home_phase = phase;
@@ -1149,15 +1269,15 @@ void start_home_phase(HomePhase phase) {
                        home_direction_positive[axis]
                            ? -kHomeInitialReleaseMilliDegrees
                            : kHomeInitialReleaseMilliDegrees,
-                       kProfiles[0]);
+                       kProfiles[0], kHomeSpeedScale, 1.0F);
       break;
     case HomePhase::fast_seek:
       print_home_phase(axis, "FAST_SEEK");
       prepare_raw_move(axis,
                        home_direction_positive[axis]
-                           ? kHomeSeekMilliDegrees
-                           : -kHomeSeekMilliDegrees,
-                       kProfiles[0]);
+                           ? home_seek_limit_millidegrees(axis)
+                           : -home_seek_limit_millidegrees(axis),
+                       kProfiles[0], kHomeSpeedScale, 1.0F);
       break;
     case HomePhase::latch_backoff:
       print_home_phase(axis, "LATCH_BACKOFF");
@@ -1165,7 +1285,7 @@ void start_home_phase(HomePhase phase) {
                        home_direction_positive[axis]
                            ? -kHomeBackoffMilliDegrees
                            : kHomeBackoffMilliDegrees,
-                       kProfiles[0]);
+                       kProfiles[0], kHomeSpeedScale, 1.0F);
       break;
     case HomePhase::backoff_margin:
       print_home_phase(axis, "BACKOFF_MARGIN");
@@ -1173,7 +1293,7 @@ void start_home_phase(HomePhase phase) {
                        home_direction_positive[axis]
                            ? -kHomeMarginMilliDegrees
                            : kHomeMarginMilliDegrees,
-                       kProfiles[0], 0.5F);
+                       kProfiles[0], 0.5F * kHomePrecisionSpeedScale, 0.5F);
       break;
     case HomePhase::slow_seek:
       print_home_phase(axis, "SLOW_SEEK");
@@ -1181,19 +1301,19 @@ void start_home_phase(HomePhase phase) {
                        home_direction_positive[axis]
                            ? kHomeLatchMilliDegrees
                            : -kHomeLatchMilliDegrees,
-                       kProfiles[0], 0.35F);
+                       kProfiles[0], 0.35F * kHomePrecisionSpeedScale, 0.35F);
       break;
     case HomePhase::final_clear:
       print_home_phase(axis, "FINAL_CLEAR_POSITIVE");
       prepare_logical_move(axis, kHomeInitialReleaseMilliDegrees,
-                           kProfiles[0], 0.35F);
+                           kProfiles[0], 0.35F * kHomePrecisionSpeedScale, 0.35F);
       break;
     case HomePhase::post_home_standby: {
-      print_home_phase(axis, "POST_HOME_STANDBY_MINUS_130");
+      print_home_phase(axis, "POST_HOME_STANDBY_MINUS_50");
       motion.home_sensor_cleared = !home_sensor_active(axis);
       const std::int32_t delta =
           kJ5PostHomeStandbyMilliDegrees - joint_position_millidegrees(axis);
-      prepare_logical_move(axis, delta, kProfiles[0]);
+      prepare_logical_move(axis, delta, kProfiles[0], kHomeSpeedScale, 1.0F);
       break;
     }
     case HomePhase::none:
@@ -1221,12 +1341,12 @@ void start_home(std::size_t axis) {
     Serial.print(" active_level=");
     Serial.print(home_active_level[axis] ? 1 : 0);
     Serial.print(" max_seek_mdeg=");
-    Serial.print(kHomeSeekMilliDegrees);
+    Serial.print(home_seek_limit_millidegrees(axis));
     Serial.print(" token=");
     print_token(command_token);
     Serial.print("\r\n");
   }
-  start_home_phase(home_sensor_active(axis) ? HomePhase::initial_backoff
+  start_home_phase(home_sensor_asserted(axis) ? HomePhase::initial_backoff
                                             : HomePhase::fast_seek);
 }
 
@@ -1269,7 +1389,7 @@ bool apply_automatic_home_boundary(std::size_t axis) {
 
 void service_jog() {
   const std::size_t axis = motion.axis;
-  if (guarded_axis_sensor_changed(axis) ||
+  if (active_home_direction_blocked(axis) || guarded_axis_sensor_changed(axis) ||
       stop_states[6].stable != motion.initial_other_stops[0] ||
       stop_states[7].stable != motion.initial_other_stops[1]) {
     end_motion("limit_abort");
@@ -1282,7 +1402,7 @@ void service_jog() {
 
 void service_hold() {
   const std::size_t axis = motion.axis;
-  if (guarded_axis_sensor_changed(axis) ||
+  if (active_home_direction_blocked(axis) || guarded_axis_sensor_changed(axis) ||
       stop_states[6].stable != motion.initial_other_stops[0] ||
       stop_states[7].stable != motion.initial_other_stops[1]) {
     end_motion("limit_abort");
@@ -1311,7 +1431,7 @@ void service_home() {
   const bool active = home_sensor_active(axis);
   switch (motion.home_phase) {
     case HomePhase::initial_backoff:
-      if (!active) {
+      if (!home_sensor_asserted(axis)) {
         stop_stepper_now(axis);
         start_home_phase(HomePhase::fast_seek);
         return;
@@ -1325,7 +1445,7 @@ void service_home() {
       }
       break;
     case HomePhase::latch_backoff:
-      if (!active) {
+      if (!home_sensor_asserted(axis)) {
         stop_stepper_now(axis);
         start_home_phase(HomePhase::backoff_margin);
         return;
@@ -1361,7 +1481,7 @@ void service_home() {
       }
       break;
     case HomePhase::final_clear:
-      if (!active) {
+      if (!home_sensor_asserted(axis)) {
         stop_stepper_now(axis);
         stepper.setCurrentPosition(0L);
         homed[axis] = true;
@@ -1391,6 +1511,9 @@ void service_home() {
       end_motion("home_state_fault");
       return;
   }
+  // Contact during either seek inhibits pulses immediately. The debounced
+  // phase transition above then reverses or latches zero; it is not a fault.
+  if (active_home_direction_blocked(axis)) return;
   stepper.run();
   if (stepper.distanceToGo() != 0) return;
   switch (motion.home_phase) {
@@ -1398,7 +1521,7 @@ void service_home() {
       end_motion("sensor_stuck_active_30deg");
       break;
     case HomePhase::fast_seek:
-      end_motion("sensor_not_found_90deg");
+      end_motion("sensor_not_found_within_joint_search_bound");
       break;
     case HomePhase::latch_backoff:
       end_motion("sensor_failed_to_clear");
@@ -1677,7 +1800,8 @@ void service_coordinated() {
   bool complete = true;
   for (std::size_t axis = 0U; axis < 6U; ++axis) {
     if (!coordinated.moving[axis]) continue;
-    if (!coordinated_sensor_change_is_safe(axis)) {
+    if (active_home_direction_blocked(axis) ||
+        !coordinated_sensor_change_is_safe(axis)) {
       end_motion("limit_abort");
       return;
     }
@@ -1742,23 +1866,71 @@ std::int32_t p6_steps_to_millidegrees(std::size_t axis,
       static_cast<std::int64_t>(kPulsesPerDegree[axis]));
 }
 
-void p6_latch_fault(std::uint32_t fault_code) {
-  p6_faults |= fault_code;
+void p6_halt_preserving_hold() {
+  // No new enable edge and no torque release: discard all future pulses at
+  // the last commanded step. Open-loop position is now untrusted.
   p6_queue.clear();
   p6_motion_running = false;
   p6_finish_requested = false;
   p6_home_sequence_active = false;
-  abort_motion("p6b1_fault");
-  release_motor_hold("p6b1_fault");
-  release_coordinated_hold("p6b1_fault");
-  disable_all();
-  p6_state = parol6::p6b1::fault;
+  p6_home_tasks.fill(MotionTask{});
+  p6_queue_empty_since_ms = 0U;
+  motion = MotionTask{};
+  coordinated = CoordinatedTask{};
+  motor_hold_active = false;
+  coordinated_hold_active = false;
+  homed.fill(false);
+  manual_home_temporary.fill(false);
+  for (auto* stepper : steppers) {
+    stepper->setCurrentPosition(stepper->currentPosition());
+  }
+}
+
+std::uint32_t p6_hold_state() {
+  for (bool enabled : axis_enabled) {
+    if (enabled) return parol6::p6b1::motors_enabled;
+  }
+  return 0U;
+}
+
+bool p6_reference_can_be_retained() {
+  if (p6_faults || p6_motion_running || p6_home_sequence_active ||
+      motion.running || p6_queue.size() != 0U ||
+      !axis_enabled[1] || !axis_enabled[2]) return false;
+  for (std::size_t axis = 0U; axis < 6U; ++axis) {
+    if (!homed[axis] || coordinated.moving[axis] || steppers[axis]->distanceToGo() != 0L ||
+        steppers[axis]->speed() != 0.0F) return false;
+  }
+  return true;
+}
+
+void p6_halt_with_reference_check(bool request_retention) {
+  const bool retain = request_retention && p6_reference_can_be_retained();
+  const auto prior_homed = homed;
+  const auto prior_manual = manual_home_temporary;
+  p6_halt_preserving_hold();
+  if (retain) {
+    homed = prior_homed;
+    manual_home_temporary = prior_manual;
+  }
+}
+
+void p6_latch_fault(std::uint32_t fault_code) {
+  p6_faults |= fault_code;
+  p6_halt_preserving_hold();
+  // A physical power-cut E-stop remains independent. Protocol ESTOP / raw
+  // STOP still release torque; communications and limit faults do not.
+  if (fault_code & parol6::p6b1::estop) disable_all();
+  p6_state = parol6::p6b1::fault | p6_hold_state();
 }
 
 std::uint16_t p6_sensor_bits() {
+  // Low byte: debounced electrical levels. High byte: instantaneous levels.
+  // MSB is J1; bit 0 is STOP8, matching the existing sensor input order.
   std::uint16_t bits = 0U;
   for (std::size_t index = 0U; index < 8U; ++index) {
     if (stop_states[index].stable) bits |= 1U << (7U - index);
+    if (stop_states[index].raw) bits |= 1U << (15U - index);
   }
   return bits;
 }
@@ -1784,7 +1956,9 @@ void p6_send_status() {
         static_cast<std::int32_t>(fabsf(steppers[axis]->speed())));
   }
   parol6::p6b1::write_u16(payload.data() + 64U, p6_sensor_bits());
-  parol6::p6b1::write_u16(payload.data() + 66U, 0U);
+  // STATUS v1's final word was reserved and zero; it now carries the optional
+  // homing joint/phase/stage/reason context for a latched Home fault.
+  parol6::p6b1::write_u16(payload.data() + 66U, p6_home_fault_context);
   parol6::p6b1::send_packet(Serial, parol6::p6b1::MessageType::status,
                             p6_next_output_sequence(), payload.data(),
                             payload.size());
@@ -1807,6 +1981,13 @@ bool p6_sensor_guards_safe(const parol6::p6b1::Setpoint& point) {
     const auto current = p6_logical_steps(
         axis, static_cast<std::int32_t>(steppers[axis]->currentPosition()));
     const auto delta = point.positions_steps[axis] - current;
+    // A debounced contact can arrive after the final pulse at the boundary.
+    // It is expected there even if this axis is already stationary.
+    if (homed[axis] && coordinated_home_sensor_guard_enabled(axis) &&
+        position_is_near_home_boundary(axis, p6_steps_to_millidegrees(axis, current))) {
+      p6_initial_sensors[axis] = stop_states[axis].stable;
+      continue;
+    }
     if (home_sensor_transition_is_safe(
             axis, p6_initial_sensors[axis], delta > 0, delta != 0,
             p6_steps_to_millidegrees(axis, current))) {
@@ -1832,40 +2013,95 @@ bool p6_validate_setpoint(const parol6::p6b1::Setpoint& point) {
   return true;
 }
 
+bool p6_stop_at_home_boundary(std::size_t axis) {
+  // Only an expected, referenced switch contact is recoverable. Keep the
+  // counted pulse positions; never invent a boundary position or re-zero.
+  if (p6_faults || !p6_all_homed() ||
+      !coordinated_home_sensor_guard_enabled(axis) ||
+      !home_sensor_asserted(axis) ||
+      !position_is_near_home_boundary(axis, joint_position_millidegrees(axis))) {
+    p6_latch_fault(parol6::p6b1::limit);
+    return false;
+  }
+  const auto prior_homed = homed;
+  const auto prior_manual = manual_home_temporary;
+  p6_halt_preserving_hold();
+  homed = prior_homed;
+  manual_home_temporary = prior_manual;
+  p6_state = parol6::p6b1::idle | parol6::p6b1::homed |
+             parol6::p6b1::boundary_stopped | p6_hold_state();
+  p6_send_status();
+  return true;
+}
+
 bool p6_apply_setpoint(const parol6::p6b1::Setpoint& point) {
+  // Check contact before accepting a new target, including a raw edge that
+  // has not yet propagated through the debouncer. No outward pulse escapes.
+  for (std::size_t axis = 0U; axis < 6U; ++axis) {
+    const auto delta = point.positions_steps[axis] -
+        p6_logical_steps(axis, steppers[axis]->currentPosition());
+    if (delta != 0 && (delta > 0) == home_is_logical_positive(axis) &&
+        coordinated_home_sensor_guard_enabled(axis) && home_sensor_asserted(axis)) {
+      p6_stop_at_home_boundary(axis);
+      return false;
+    }
+  }
   if (!p6_validate_setpoint(point) || !p6_sensor_guards_safe(point)) {
     p6_latch_fault(parol6::p6b1::limit);
     return false;
   }
+  // These are already time-parameterized positions, not independent moves.
+  // run() would brake toward every 10 ms point and accumulate tracking lag.
   for (std::size_t axis = 0U; axis < 6U; ++axis) {
     auto& stepper = *steppers[axis];
     const auto target = p6_raw_steps(axis, point.positions_steps[axis]);
-    const auto delta = labs(target - stepper.currentPosition());
-    if (delta == 0L) continue;
-    const float hard_rate = axis < 2U
-        ? kServoMaximumPulseRate[axis]
-        : kCoordinatedMaximumDegreesPerSecond[axis] *
-              static_cast<float>(kPulsesPerDegree[axis]);
-    const float requested = static_cast<float>(point.speeds_steps_s[axis]);
-    stepper.setMaxSpeed(fminf(hard_rate, fmaxf(1.0F, requested)));
-    stepper.setAcceleration(
-        kCoordinatedMaximumAccelerationDegreesPerSecond2[axis] *
-        static_cast<float>(kPulsesPerDegree[axis]));
+    const auto distance = target - stepper.currentPosition();
+    const float hard_rate = axis < 2U ? kServoMaximumPulseRate[axis]
+        : kCoordinatedMaximumDegreesPerSecond[axis] * kPulsesPerDegree[axis];
+    const float rate = static_cast<float>(labs(distance)) * 1000000.0F / p6_period_us;
+    // A small integer-step residue is unavoidable at sample boundaries.
+    // Refuse substantial lag rather than accelerating later to catch up.
+    if (rate > hard_rate + 2000000.0F / p6_period_us) {
+      p6_latch_fault(parol6::p6b1::limit);
+      return false;
+    }
+    stepper.setMaxSpeed(hard_rate);
     stepper.setMinPulseWidth(axis < 2U ? kServoPulseWidthUs : kTmcPulseWidthUs);
-    enable_axis(axis);
     stepper.moveTo(target);
+    stepper.setSpeed(distance < 0 ? -fminf(rate, hard_rate) : fminf(rate, hard_rate));
+    if (distance != 0) enable_axis(axis);
   }
   return true;
 }
 
 void p6_start_next_home_axis() {
-  while (p6_home_index < p6_home_order.size()) {
-    const std::size_t axis = p6_home_order[p6_home_index];
+  if (p6_home_index >= p6_home_groups.size()) {
+    motion = MotionTask{};
+    p6_home_sequence_active = false;
+    p6_state = parol6::p6b1::idle | parol6::p6b1::homed | p6_hold_state();
+    return;
+  }
+  p6_home_tasks.fill(MotionTask{});
+  const auto group = p6_home_groups[p6_home_index];
+  // Validate the entire stage before scheduling any pulses.
+  for (std::size_t axis = 0U; axis < 6U; ++axis) {
+    if (!(group & (1U << axis))) continue;
+    if ((axis == 0U && !p6_j1_auto_home) ||
+        (axis == 5U && !kJ6SensorHomeEnabled)) continue;
+    if (!home_configured[axis] || !watchdog_ready || !preflight_axis(axis)) {
+      p6_record_home_failure(
+          axis, HomePhase::none,
+          parol6::p6b1::HomeFailureReason::preflight);
+      p6_latch_fault(parol6::p6b1::limit);
+      return;
+    }
+  }
+  for (std::size_t axis = 0U; axis < 6U; ++axis) {
+    if (!(group & (1U << axis))) continue;
     if (axis == 0U && !p6_j1_auto_home) {
       steppers[axis]->setCurrentPosition(0L);
       homed[axis] = true;
       manual_home_temporary[axis] = true;
-      ++p6_home_index;
       continue;
     }
     if (axis == 5U && !kJ6SensorHomeEnabled) {
@@ -1875,31 +2111,38 @@ void p6_start_next_home_axis() {
       steppers[axis]->setCurrentPosition(0L);
       homed[axis] = true;
       manual_home_temporary[axis] = true;
-      ++p6_home_index;
       continue;
     }
-    if (!home_configured[axis] || !watchdog_ready || !preflight_axis(axis)) {
-      p6_latch_fault(parol6::p6b1::limit);
-      return;
-    }
+    motion = MotionTask{};
     start_home(axis);
-    p6_state = parol6::p6b1::running | parol6::p6b1::motors_enabled;
-    return;
+    p6_home_tasks[axis] = motion;
   }
-  p6_home_sequence_active = false;
-  p6_state = parol6::p6b1::idle | parol6::p6b1::homed;
+  p6_state = parol6::p6b1::running | p6_hold_state();
 }
 
 void p6_service_home_sequence() {
   if (!p6_home_sequence_active) return;
-  const bool was_running = motion.running;
-  service_motion();
-  if (!was_running || motion.running) return;
-  const std::size_t completed_axis = p6_home_order[p6_home_index];
-  if (!homed[completed_axis]) {
-    p6_latch_fault(parol6::p6b1::limit);
-    return;
+  bool running = false;
+  for (std::size_t axis = 0U; axis < 6U; ++axis) {
+    if (!p6_home_tasks[axis].running) continue;
+    // The existing bounded, guarded homing state machine runs once per axis
+    // per loop, with independent phase and sensor state for each stage member.
+    motion = p6_home_tasks[axis];
+    service_motion();
+    if (!p6_home_sequence_active || p6_faults) return;
+    p6_home_tasks[axis] = motion;
+    if (!motion.running && !homed[axis]) {
+      if (p6_home_fault_context == 0U) {
+        p6_record_home_failure(
+            axis, p6_home_tasks[axis].home_phase,
+            parol6::p6b1::HomeFailureReason::unexpected_end);
+      }
+      p6_latch_fault(parol6::p6b1::limit);
+      return;
+    }
+    running = running || motion.running;
   }
+  if (running) return;
   ++p6_home_index;
   p6_start_next_home_axis();
 }
@@ -1928,7 +2171,14 @@ void p6_service_motion() {
       p6_next_setpoint_us += p6_period_us;
     }
   }
-  for (auto* stepper : steppers) stepper->run();
+  for (std::size_t axis = 0U; axis < 6U; ++axis) {
+    if (active_home_direction_blocked(axis)) {
+      p6_stop_at_home_boundary(axis);
+      return;
+    }
+    steppers[axis]->runSpeedToPosition();
+    if (steppers[axis]->distanceToGo() == 0L) steppers[axis]->setSpeed(0.0F);
+  }
   if (p6_finish_requested && p6_queue.size() == 0U) {
     bool settled = true;
     for (auto* stepper : steppers) {
@@ -1950,15 +2200,18 @@ void p6_handle_packet(const parol6::p6b1::PacketView& packet) {
 
   if (packet.type == parol6::p6b1::MessageType::stop) {
     p6_last_host_sequence = packet.sequence;
-    p6_queue.clear();
-    p6_motion_running = false;
-    p6_finish_requested = false;
-    p6_home_sequence_active = false;
-    abort_motion("p6b1_priority_stop");
-    release_motor_hold("p6b1_priority_stop");
-    release_coordinated_hold("p6b1_priority_stop");
+    p6_halt_preserving_hold();
     disable_all();
     p6_state = parol6::p6b1::stopped;
+    p6_send_ack(packet.sequence);
+    return;
+  }
+
+  if (packet.type == parol6::p6b1::MessageType::hold_stop) {
+    p6_last_host_sequence = packet.sequence;
+    p6_halt_with_reference_check(packet.payload_size == 1U && packet.payload[0] == 1U);
+    p6_state = (p6_faults ? parol6::p6b1::fault : parol6::p6b1::stopped) |
+               p6_hold_state() | (p6_all_homed() ? parol6::p6b1::homed : 0U);
     p6_send_ack(packet.sequence);
     return;
   }
@@ -1976,8 +2229,7 @@ void p6_handle_packet(const parol6::p6b1::PacketView& packet) {
     const std::uint32_t missing =
         parol6::p6b1::kRequiredCapabilities & ~capabilities;
     if (missing != 0U || profile_crc != kP6b1ProfileCrc32c) {
-      p6_faults |= parol6::p6b1::capability_mismatch;
-      p6_state = parol6::p6b1::fault;
+      p6_latch_fault(parol6::p6b1::capability_mismatch);
       p6_send_error(packet.sequence,
                     parol6::p6b1::ErrorCode::capability_mismatch,
                     static_cast<std::uint16_t>(missing));
@@ -1985,6 +2237,10 @@ void p6_handle_packet(const parol6::p6b1::PacketView& packet) {
     }
     p6_handshake_complete = true;
     p6_binary_session = true;
+    // Open only never-configured gates. Reconnect must not pulse EN off.
+    for (std::size_t axis = 0U; axis < 2U; ++axis) {
+      if (!servo_gate_open[axis]) configure_servo_interface(axis, true);
+    }
     p6_last_host_sequence = packet.sequence;
     std::array<std::uint8_t, 12> response{};
     parol6::p6b1::write_u32(response.data(),
@@ -2006,24 +2262,20 @@ void p6_handle_packet(const parol6::p6b1::PacketView& packet) {
     return;
   }
   if (packet.sequence <= p6_last_host_sequence) {
-    p6_faults |= parol6::p6b1::replay;
+    p6_latch_fault(parol6::p6b1::replay);
     p6_send_error(packet.sequence, parol6::p6b1::ErrorCode::replay);
     return;
   }
   p6_last_host_sequence = packet.sequence;
 
   if (packet.type == parol6::p6b1::MessageType::clear) {
-    p6_queue.clear();
+    // A healthy, already stationary reference can survive Reset. Never
+    // restore it after a fault, interrupted motion or reconnect.
+    p6_halt_with_reference_check(packet.payload_size == 1U && packet.payload[0] == 1U);
     p6_faults = parol6::p6b1::no_fault;
-    p6_motion_running = false;
-    p6_finish_requested = false;
-    p6_home_sequence_active = false;
-    abort_motion("p6b1_session_clear");
-    release_motor_hold("p6b1_session_clear");
-    release_coordinated_hold("p6b1_session_clear");
-    disable_all();
-    configure_owner_servo_interfaces();
-    p6_state = parol6::p6b1::idle;
+    p6_home_fault_context = 0U;
+    p6_state = parol6::p6b1::idle | p6_hold_state() |
+               (p6_all_homed() ? parol6::p6b1::homed : 0U);
     p6_send_ack(packet.sequence);
     return;
   }
@@ -2031,6 +2283,16 @@ void p6_handle_packet(const parol6::p6b1::PacketView& packet) {
     p6_send_error(packet.sequence,
                   parol6::p6b1::ErrorCode::fault_latched,
                   static_cast<std::uint16_t>(p6_faults & 0xFFFFU));
+    return;
+  }
+
+  // Discard in-flight motion from the interrupted stream until the host has
+  // cancelled its planner/executor and acknowledged the stop with HOLD_STOP.
+  if ((p6_state & parol6::p6b1::boundary_stopped) &&
+      (packet.type == parol6::p6b1::MessageType::enqueue ||
+       packet.type == parol6::p6b1::MessageType::start ||
+       packet.type == parol6::p6b1::MessageType::finish)) {
+    p6_send_ack(packet.sequence);
     return;
   }
 
@@ -2049,13 +2311,14 @@ void p6_handle_packet(const parol6::p6b1::PacketView& packet) {
     return;
   }
   if (packet.type == parol6::p6b1::MessageType::home) {
-    if (p6_motion_running || motion.running) {
+    if (p6_motion_running || motion.running || p6_home_sequence_active) {
       p6_send_error(packet.sequence,
                     parol6::p6b1::ErrorCode::not_armed);
       return;
     }
     p6_queue.clear();
     p6_finish_requested = false;
+    p6_home_fault_context = 0U;
     p6_home_sequence_active = true;
     p6_home_index = 0U;
     for (auto& axis_homed : homed) axis_homed = false;
@@ -2064,6 +2327,10 @@ void p6_handle_packet(const parol6::p6b1::PacketView& packet) {
     return;
   }
   if (packet.type == parol6::p6b1::MessageType::enqueue) {
+    if (!p6_all_homed() || p6_home_sequence_active) {
+      p6_send_error(packet.sequence, parol6::p6b1::ErrorCode::not_armed);
+      return;
+    }
     if (packet.payload_size < 8U) {
       p6_send_error(packet.sequence,
                     parol6::p6b1::ErrorCode::invalid_payload);
@@ -2085,6 +2352,23 @@ void p6_handle_packet(const parol6::p6b1::PacketView& packet) {
                     parol6::p6b1::ErrorCode::queue_overflow);
       return;
     }
+    if ((p6_motion_running || p6_queue.size()) && period_us != p6_period_us) {
+      p6_latch_fault(parol6::p6b1::limit);
+      p6_send_error(packet.sequence, parol6::p6b1::ErrorCode::invalid_payload);
+      return;
+    }
+    auto checked_limits = p6_stream_limits;
+    if (!p6_motion_running && p6_queue.size() == 0U) {
+      std::array<std::int32_t, 6> position{};
+      for (std::size_t axis = 0; axis < 6; ++axis)
+        position[axis] = p6_logical_steps(axis, steppers[axis]->currentPosition());
+      checked_limits.reset(position);
+    }
+    std::array<double, 6> speed_limits{}, acceleration_limits{};
+    for (std::size_t axis = 0; axis < 6; ++axis) {
+      speed_limits[axis] = kCoordinatedMaximumDegreesPerSecond[axis] * kPulsesPerDegree[axis];
+      acceleration_limits[axis] = kCoordinatedMaximumAccelerationDegreesPerSecond2[axis] * kPulsesPerDegree[axis];
+    }
     std::array<parol6::p6b1::Setpoint, 78> decoded{};
     if (count > decoded.size()) {
       p6_send_error(packet.sequence,
@@ -2095,7 +2379,8 @@ void p6_handle_packet(const parol6::p6b1::PacketView& packet) {
       if (!parol6::p6b1::decode_setpoint(
               packet.payload + 8U + index * parol6::p6b1::kSetpointSize,
               parol6::p6b1::kSetpointSize, decoded[index]) ||
-          !p6_validate_setpoint(decoded[index])) {
+          !p6_validate_setpoint(decoded[index]) ||
+          !checked_limits.accept(decoded[index].positions_steps, period_us, speed_limits, acceleration_limits)) {
         p6_latch_fault(parol6::p6b1::limit);
         p6_send_error(packet.sequence,
                       parol6::p6b1::ErrorCode::invalid_payload);
@@ -2106,6 +2391,7 @@ void p6_handle_packet(const parol6::p6b1::PacketView& packet) {
       p6_queue.push(decoded[index]);
     }
     p6_queue_empty_since_ms = 0U;
+    p6_stream_limits = checked_limits;
     p6_period_us = period_us;
     p6_state = parol6::p6b1::armed | parol6::p6b1::motors_enabled;
     p6_send_ack(packet.sequence);

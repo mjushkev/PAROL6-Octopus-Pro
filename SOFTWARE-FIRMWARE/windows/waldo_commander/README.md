@@ -1,5 +1,10 @@
 # Waldo Commander
 
+> **Upstream component documentation.** This directory is an owner-modified
+> fork. Use the repository [setup guide](../../../docs/SETUP.md) and
+> [current build](../../../docs/CURRENT_BUILD.md) for this Octopus robot.
+> The upstream quick start below does not install this owner's controller stack.
+
 A web interface for controlling robotic arms, currently tested with the [PAROL6](https://github.com/PCrnjak/PAROL6-Desktop-robot-arm) robot.
 
 https://github.com/user-attachments/assets/61c5aec4-9611-4f61-b1b0-35f25931e11e

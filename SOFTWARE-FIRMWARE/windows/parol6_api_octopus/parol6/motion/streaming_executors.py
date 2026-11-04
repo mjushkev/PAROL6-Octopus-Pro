@@ -15,7 +15,7 @@ from abc import ABC, abstractmethod
 import numpy as np
 from numba import njit
 from numpy.typing import NDArray
-from ruckig import ControlInterface, InputParameter, OutputParameter, Result, Ruckig  # type: ignore[unresolved-import, ty:unresolved-import]
+from ruckig import ControlInterface, InputParameter, OutputParameter, Result, Ruckig, Synchronization  # type: ignore[unresolved-import, ty:unresolved-import]
 
 import parol6.PAROL6_ROBOT as PAROL6_ROBOT
 from parol6.config import INTERVAL_S, LIMITS
@@ -232,6 +232,8 @@ class StreamingExecutor(RuckigExecutorBase):
     def _init_state(self) -> None:
         """Initialize Ruckig input parameters."""
         n = self.num_dofs
+        self.inp.per_dof_control_interface = None
+        self.inp.per_dof_synchronization = None
         self.inp.current_position = [0.0] * n
         self.inp.current_velocity = [0.0] * n
         self.inp.current_acceleration = [0.0] * n
@@ -297,6 +299,8 @@ class StreamingExecutor(RuckigExecutorBase):
             self.inp.max_velocity = self._max_vel_buf
 
         self.inp.control_interface = ControlInterface.Position
+        self.inp.per_dof_control_interface = None
+        self.inp.per_dof_synchronization = None
         self._sync_pos_buf[:] = q_target
         self.inp.target_position = self._sync_pos_buf
         self.inp.target_velocity = self._zeros  # Stop at target
@@ -321,9 +325,35 @@ class StreamingExecutor(RuckigExecutorBase):
 
         self.inp.control_interface = ControlInterface.Velocity
         self._target_vel_buf[:] = joint_velocities
+        self.inp.per_dof_control_interface = None
+        self.inp.per_dof_synchronization = None
         self.inp.target_velocity = self._target_vel_buf
         self.inp.target_acceleration = self._zeros
         self.active = True
+
+    def set_bounded_jog_velocity(self, joint_velocities: NDArray[np.float64]) -> None:
+        """Jog toward each position limit with a planned zero-velocity endpoint.
+
+        Feedback arrives behind buffered setpoints. Waiting for feedback to hit
+        a limit before braking necessarily overshoots it. Position control plans
+        braking in advance; released axes use velocity control to stop in place.
+        """
+        self.set_jog_velocity(joint_velocities)
+        modes = []
+        targets = list(self.inp.current_position)
+        velocities = list(self.inp.max_velocity)
+        for i, velocity in enumerate(joint_velocities):
+            if velocity:
+                modes.append(ControlInterface.Position)
+                targets[i] = float(LIMITS.joint.position.rad[i, 1 if velocity > 0 else 0])
+                velocities[i] = min(velocities[i], abs(float(velocity)))
+            else:
+                modes.append(ControlInterface.Velocity)
+        self.inp.per_dof_control_interface = modes
+        self.inp.per_dof_synchronization = [Synchronization.No] * self.num_dofs
+        self.inp.target_position = targets
+        self.inp.target_velocity = self._zeros
+        self.inp.max_velocity = velocities
 
     def _apply_cart_velocity_limit(self, q_target: list[float]) -> None:
         """

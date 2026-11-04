@@ -25,6 +25,7 @@ from parol6.commands.base import (
 from parol6.commands.shape_commands import SetShapesCommand
 from parol6.commands.system_commands import (
     EstopCommand,
+    ResetCommand,
     SelectProfileCommand,
     StopCommand,
 )
@@ -34,6 +35,7 @@ from parol6.server.motion_planner import MotionPlanner, PlanCommand
 from parol6.server.segment_player import SegmentPlayer
 from parol6.protocol.wire import (
     CommandCode,
+    HomeCmd,
     ToolActionCmd,
     pack_error,
     pack_ok,
@@ -326,6 +328,40 @@ class Controller:
             and self._transport_mgr.first_frame_received
         )
 
+        if not isinstance(self._transport_mgr.transport, MockSerialTransport) and not state.hardware_connected:
+            state.Homed_in.fill(0)
+
+        # Publish the dedicated P6B1 home-input telemetry for read-only UI
+        # diagnostics. The snapshot is served from the existing serial owner;
+        # this path never opens another COM handle or writes to the firmware.
+        sensor_snapshot = self._transport_mgr.home_sensor_snapshot()
+        if sensor_snapshot is None:
+            state.home_sensor_bits = 0
+            state.home_sensor_valid = False
+            state.home_sensor_raw_available = False
+        else:
+            raw_levels, stable_levels, raw_available = sensor_snapshot
+            state.home_sensor_bits = (int(raw_levels) << 8) | int(stable_levels)
+            state.home_sensor_valid = True
+            state.home_sensor_raw_available = bool(raw_available)
+
+        if self._transport_mgr.boundary_stop_pending():
+            self._handle_boundary_stop(state)
+
+        fault_reason = self._transport_mgr.fault_reason()
+        if isinstance(fault_reason, str) and fault_reason:
+            if state.enabled:
+                self._segment_player.cancel(state)
+                self._executor.cancel_active_command("Firmware fault; position unknown")
+                self._executor.clear_queue("Firmware fault; position unknown")
+            state.enabled = False
+            state.Homed_in.fill(0)
+            state.Speed_out.fill(0)
+            state.Command_out = CommandCode.DISABLE  # P6B1 stop-and-hold, not torque release.
+            state.disabled_reason = fault_reason
+            state.error = make_error(ErrorCode.MOTN_TICK_FAILED, detail=fault_reason)
+            state.action_state = ActionState.ERROR
+
         # Serial auto-reconnect when a port is known
         if self._transport_mgr.auto_reconnect():
             # Flush stale commands so the robot doesn't replay old moves
@@ -333,6 +369,30 @@ class Controller:
             self._planner.cancel()
             self._executor.cancel_active_command("Serial reconnect")
             self._executor.clear_queue("Serial reconnect")
+
+    def _handle_boundary_stop(self, state: ControllerState) -> None:
+        """Cancel stale work without invalidating an expected boundary stop."""
+        program_interrupted = self._segment_player.active or self._planner.pending
+        interrupted_index = state.executing_command_index
+        self._segment_player.cancel(state)
+        self._executor.cancel_active_command("Movement limit reached")
+        self._executor.clear_queue("Movement limit reached")
+        state.streaming_executor.reset()
+        state.cartesian_streaming_executor.reset()
+        state.Position_out[:] = state.Position_in
+        state.Speed_out.fill(0)
+        state.Command_out = CommandCode.IDLE
+        state.action_current = ""
+        state.action_params = ""
+        if not self._transport_mgr.acknowledge_boundary_stop():
+            return  # The ordinary firmware-fault path below handles failure.
+        if program_interrupted:
+            state.error = make_error(ErrorCode.MOTN_LIMIT_REACHED, interrupted_index)
+            state.action_state = ActionState.ERROR
+        else:
+            state.error = None
+            state.action_state = ActionState.IDLE
+        logger.info("Movement limit reached: position retained; jog away to retreat")
 
     def _handle_estop(self, state: ControllerState) -> None:
         """Phase 2: Handle E-stop activation and recovery."""
@@ -375,11 +435,26 @@ class Controller:
 
     def _execute_commands(self, state: ControllerState) -> None:
         """Phase 3: Execute active command."""
+        # A late planner result must never restart motion after protective stop.
+        if not state.enabled:
+            state.Speed_out.fill(0)
+            return
         # Tool action side channel — ticks concurrently with everything
         self._tick_tool_cmd(state)
 
         # Segment player handles trajectory + inline commands from planner
         if self._segment_player.tick(state):
+            return
+
+        # A playback fault can request a stop in this tick. Do not overwrite it
+        # with IDLE (which gracefully drains buffered motion), or run a queued
+        # streaming command after the failed trajectory.
+        if not state.enabled and state.Command_out == CommandCode.DISABLE:
+            self._executor.cancel_active_command("Trajectory playback disabled")
+            self._executor.clear_queue("Trajectory playback disabled")
+            state.Speed_out.fill(0)
+            # The write phase sends DISABLE; P6B1 translates its rising edge
+            # into a priority stop once, without flooding STOP every 10 ms.
             return
 
         # Streaming command executor (jog/servo)
@@ -679,10 +754,8 @@ class Controller:
             self._segment_player.cancel(state)
             # Unconditional: a jog self-collision sets the viz but no state.error.
             state.clear_collision()
-            if self.udp_transport:
-                drained = self.udp_transport.drain_buffer()
-                if drained > 0:
-                    logger.log(TRACE, "udp_buffer_drained count=%d", drained)
+            # Never blindly drain UDP here: a newly arrived protective stop
+            # can be behind this jog. The bounded poll loop must dispatch it.
             self._executor.cancel_active_streamable()
             removed = self._executor.clear_streamable_commands(
                 "Streaming command prepare"
@@ -753,7 +826,9 @@ class Controller:
         # segments are active/queued (e.g. homing), the planner's internal
         # tracking is correct: Position_in may reflect a mid-motion position
         # and the planner has already predicted a queued HOME's homed flags.
-        segment_idle = not self._segment_player.active
+        # A worker may still be preparing the first segment. Overwriting its
+        # predicted endpoint with feedback here would rewind the next path.
+        segment_idle = not self._segment_player.active and not self._planner.pending
         pos_snapshot = state.Position_in.copy() if segment_idle else None
         homed_snapshot: bool | None = None
         if segment_idle:
@@ -762,6 +837,10 @@ class Controller:
                 if not state.Homed_in[i]:
                     homed_snapshot = False
                     break
+        # A rest switch is physical evidence that HOME must reference again,
+        # even when the cached homed flags would select a standby trajectory.
+        if isinstance(command.p, HomeCmd) and self._transport_mgr.home_requires_reference():
+            homed_snapshot = False
         self._planner.submit(
             PlanCommand(
                 command_index=cmd_index,
@@ -802,10 +881,26 @@ class Controller:
             command.setup(state)
             code = command.tick(state)
 
+            if isinstance(command, ResetCommand):
+                was_homed = bool(all(state.Homed_in[:6]))
+                self._segment_player.cancel(state)
+                self._executor.cancel_active_command("Explicit fault recovery")
+                self._executor.clear_queue("Explicit fault recovery")
+                state.Homed_in.fill(0)
+                if not self._transport_mgr.clear_fault():
+                    state.enabled = False
+                    state.Command_out = CommandCode.DISABLE
+                    raise RuntimeError("Recovery was not acknowledged; position remains unknown")
+                state.Homed_in.fill(int(was_homed and self._transport_mgr.reference_is_valid() is True))
+                state.Speed_out.fill(0)
+                state.error = None
+
             # Stop/estop: cancel the motion pipeline, or the segment player
             # keeps playing the active trajectory (rewriting Command_out and
             # fresh speeds every tick) and the "stopped" robot drives on.
             if isinstance(command, (StopCommand, EstopCommand)):
+                self._tool_cmd = None
+                self._tool_cmd_activated = False
                 reason = (
                     "Protective stop"
                     if isinstance(command, EstopCommand)
@@ -816,7 +911,18 @@ class Controller:
                 self._executor.clear_queue(reason)
                 # P6B1 can hold motion ahead of the host. Clear that firmware
                 # queue immediately instead of waiting for the next idle tick.
-                self._transport_mgr.priority_stop()
+                was_homed = bool(all(state.Homed_in[:6]))
+                state.Homed_in.fill(0)
+                if not self._transport_mgr.priority_stop():
+                    state.enabled = False
+                    state.Command_out = CommandCode.DISABLE
+                    raise RuntimeError("Firmware stop was not acknowledged. Use the physical E-stop if motion continues.")
+                if isinstance(command, EstopCommand) and command.p.release_motors:
+                    if not self._transport_mgr.release_motors():
+                        raise RuntimeError("Motor torque release was not acknowledged")
+                    state.disabled_reason = "Motors released; Home required"
+                else:
+                    state.Homed_in.fill(int(was_homed and self._transport_mgr.reference_is_valid() is True))
 
             # Reset-state: cancel motion pipeline so stale segments don't play.
             # Also sync the (now-cleared) tool state to the planner subprocess

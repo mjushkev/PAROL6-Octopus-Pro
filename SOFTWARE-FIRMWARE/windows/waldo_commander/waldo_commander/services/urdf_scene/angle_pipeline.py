@@ -1,7 +1,8 @@
 """Angle pipeline: maps controller joint angles to URDF scene joint values.
 
 Owns pre-allocated numpy buffers and delegates to the numba angle_pipeline
-kernel. Call init_buffers() once at startup, then update_urdf_angles() at 50Hz.
+kernel. Call init_buffers() once at startup, then update_urdf_angles() from the
+rate-limited scene update path.
 """
 
 import logging
@@ -19,18 +20,35 @@ _angle_signs_array: np.ndarray = np.ones(6, dtype=np.float64)
 _angle_offsets_array: np.ndarray = np.zeros(6, dtype=np.float64)
 _index_mapping_array: np.ndarray = np.arange(6, dtype=np.int32)
 _urdf_reorder_array: np.ndarray = np.arange(6, dtype=np.int32)
+_last_applied_angles: np.ndarray = np.zeros(6, dtype=np.float64)
+_last_scene: object | None = None
+_has_last_applied_angles: bool = False
 _config_valid: bool = False
 
 
 def init_buffers(num_joints: int) -> None:
     """Resize pipeline buffers to match the robot's joint count."""
     global _angles_ordered_buffer, _angle_signs_array, _angle_offsets_array
-    global _index_mapping_array, _urdf_reorder_array
+    global _index_mapping_array, _urdf_reorder_array, _last_applied_angles
+    global _last_scene, _has_last_applied_angles
     _angles_ordered_buffer = np.zeros(num_joints, dtype=np.float64)
     _angle_signs_array = np.ones(num_joints, dtype=np.float64)
     _angle_offsets_array = np.zeros(num_joints, dtype=np.float64)
     _index_mapping_array = np.arange(num_joints, dtype=np.int32)
     _urdf_reorder_array = np.arange(num_joints, dtype=np.int32)
+    _last_applied_angles = np.zeros(num_joints, dtype=np.float64)
+    _last_scene = None
+    _has_last_applied_angles = False
+
+
+def invalidate_angle_cache() -> None:
+    """Force the next live scene update to apply every joint transform.
+
+    Used when live scene writes are suppressed for editing or playback, where
+    the displayed transforms can diverge from the last live pose we sent.
+    """
+    global _has_last_applied_angles
+    _has_last_applied_angles = False
 
 
 def _init_config() -> None:
@@ -89,9 +107,19 @@ def _init_config() -> None:
 
 def update_urdf_angles(angles_deg: np.ndarray) -> None:
     """Update URDF scene with new joint angles (degrees -> radians)."""
-    global _config_valid
+    global _config_valid, _last_scene, _has_last_applied_angles
 
-    if not ui_state.urdf_scene or len(angles_deg) < ui_state.active_robot.joints.count:
+    scene = ui_state.urdf_scene
+    if scene is None or len(angles_deg) < ui_state.active_robot.joints.count:
+        return
+
+    # Each browser scene owns its own Object3D state; never let a write to one
+    # client suppress that client's initial transform update.
+    if scene is not _last_scene:
+        _last_scene = scene
+        _has_last_applied_angles = False
+
+    if not scene.scene:
         return
 
     if not _config_valid:
@@ -108,4 +136,11 @@ def update_urdf_angles(angles_deg: np.ndarray) -> None:
     ):
         return
 
-    ui_state.urdf_scene.set_axis_values(_angles_ordered_buffer)
+    if _has_last_applied_angles and np.array_equal(
+        _angles_ordered_buffer, _last_applied_angles
+    ):
+        return
+
+    scene.set_axis_values(_angles_ordered_buffer)
+    np.copyto(_last_applied_angles, _angles_ordered_buffer)
+    _has_last_applied_angles = True

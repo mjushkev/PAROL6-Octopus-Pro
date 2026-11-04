@@ -12,7 +12,6 @@ SYSTEM_CMD_TYPES: set[CmdType] = {
     CmdType.SELECT_PROFILE,
     CmdType.RESET_STATE,
     CmdType.WRITE_IO,
-    CmdType.SET_TCP_OFFSET,
     CmdType.SET_SHAPES,
     CmdType.SET_J1_HOME_MODE,
 }
@@ -60,6 +59,9 @@ QUEUED_CMD_TYPES: set[CmdType] = {
     CmdType.MOVES,
     CmdType.MOVEP,
     CmdType.SELECT_TOOL,
+    # Offset changes run through the planner and InlineSegment player.
+    # Preserve their queued index so wait_command waits for application.
+    CmdType.SET_TCP_OFFSET,
     CmdType.DELAY,
     CmdType.CHECKPOINT,
     CmdType.TOOL_ACTION,

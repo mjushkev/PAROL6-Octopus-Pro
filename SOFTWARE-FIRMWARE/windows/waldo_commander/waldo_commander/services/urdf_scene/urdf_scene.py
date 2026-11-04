@@ -14,6 +14,7 @@ This file incorporates extensions:
 """
 
 import asyncio
+import inspect
 import logging
 import math
 import os
@@ -38,9 +39,10 @@ from waldo_commander.common.theme import (
 from waldo_commander.constants import WAYPOINT_SIZE_LARGE, WAYPOINT_SIZE_SMALL
 from waldo_commander.services.programs import active_cursor_line
 from waldo_commander.services.urdf_scene.scene_batch import batch_scene
+from waldo_commander.services.ui_performance import SCENE_RENDER_FPS
 from waldo_commander.state import simulation_state, robot_state, ui_state
 
-from .config import RobotAppearanceMode, ToolPose, UrdfSceneConfig
+from .config import MODEL_SILVER_COLOR, RobotAppearanceMode, ToolPose, UrdfSceneConfig
 from .component_meshes import split_stl_components
 from .loader import (
     load_urdf,
@@ -428,6 +430,7 @@ class UrdfScene(
             with (
                 ui.scene(
                     grid=False,
+                    fps=SCENE_RENDER_FPS,
                     polar_grid=(default_radius, 12, 6),  # (radius, sectors, rings)
                     raycaster_threshold=0.005,
                     background_color=background_color,
@@ -548,7 +551,7 @@ class UrdfScene(
         elif object_name == "tcp:jog_ball":
             self._tcp_ball_dragging = True
 
-    def _handle_transform_event(self, e) -> None:
+    async def _handle_transform_event(self, e) -> None:
         """Handle TransformControls transform_end events for targets.
 
         This handler fires only at the END of a drag operation.
@@ -575,7 +578,9 @@ class UrdfScene(
                     cb = getattr(self, "_tcp_cartesian_move_end_callback", None)
                     if callable(cb):
                         try:
-                            cb()
+                            result = cb()
+                            if inspect.isawaitable(result):
+                                await result
                         except Exception as err:
                             logger.error(
                                 "TCP cartesian move end callback error: %s", err
@@ -590,7 +595,9 @@ class UrdfScene(
                 cb = getattr(self, "_tcp_cartesian_move_end_callback", None)
                 if callable(cb):
                     try:
-                        cb()
+                        result = cb()
+                        if inspect.isawaitable(result):
+                            await result
                     except Exception as err:
                         logger.error("TCP cartesian move end callback error: %s", err)
             return
@@ -2036,7 +2043,8 @@ class UrdfScene(
         if len(text) == 7 and text.startswith("#"):
             try:
                 int(text[1:], 16)
-                return text.lower()
+                # Previously selected Gray follows the updated silver palette.
+                return MODEL_SILVER_COLOR if text.lower() == "#808080" else text.lower()
             except ValueError:
                 pass
         return fallback
@@ -2074,6 +2082,18 @@ class UrdfScene(
         """Return a JSON-safe copy for persistent NiceGUI storage."""
         return {key: dict(value) for key, value in self._component_appearance.items()}
 
+    def preview_component(self, selection: str | None) -> None:
+        """Temporarily identify a selector without changing saved appearance."""
+        previous = getattr(self, "_preview_component_keys", set())
+        current = set(self._component_members(selection)) if selection else set()
+        if current == previous:
+            return
+        self._preview_component_keys = current
+        self._refresh_component_materials(list(previous | current))
+        if self.scene:
+            self._editing_collision_q = None
+            self._update_collision_highlight()
+
     def _refresh_component_materials(self, keys: Sequence[str] | None = None) -> None:
         targets = list(keys) if keys is not None else list(self._component_meshes)
         for key in targets:
@@ -2081,6 +2101,8 @@ class UrdfScene(
             if mesh is None:
                 continue
             color, opacity = self._effective_component_material(key)
+            if key in getattr(self, "_preview_component_keys", set()):
+                color, opacity = "#00d9ff", 1.0
             mesh.material(color, opacity)
 
         # A repaint can overwrite collision red and makes saved colors stale.
@@ -2252,9 +2274,14 @@ class UrdfScene(
                             "max": joint.limit.upper,
                         }
                     elif joint.joint_type in ("revolute", "continuous"):
+                        visual_offset = self.config.visual_joint_offsets_rad.get(joint.name, 0.0)
                         self.joint_trafos[joint.name] = (
-                            lambda q, axis=joint.axis: rot_joint(axis, q)
+                            lambda q, axis=joint.axis, offset=visual_offset: rot_joint(axis, q + offset)
                         )
+                        # Drawing only: the URDF/IK robot and controller
+                        # angles remain unchanged, including the J4 zero.
+                        _, visual_rpy = rot_joint(joint.axis, visual_offset)
+                        joint_trafo.rotate(*visual_rpy)
                         if joint.joint_type == "continuous":
                             self.joint_pos_limits[joint.name] = {
                                 "min": None,
@@ -2313,6 +2340,11 @@ class UrdfScene(
             for component in components:
                 component_index = existing_count + component.index
                 key = f"part:{link.name}:{component_index:02d}"
+                # Newly separated shells inherit the old assembly's saved
+                # appearance once, then remain independently editable.
+                parent_key = f"part:{link.name}:{existing_count + component.parent_index:02d}"
+                if key not in self._component_appearance and parent_key in self._component_appearance:
+                    self._component_appearance[key] = dict(self._component_appearance[parent_key])
                 try:
                     relative = component.path.relative_to(self.component_meshes_dir)
                     url = os.path.join(

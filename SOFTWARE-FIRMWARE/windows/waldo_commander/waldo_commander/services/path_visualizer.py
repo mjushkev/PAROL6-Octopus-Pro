@@ -308,30 +308,8 @@ def _run_simulation_isolated(
                     if client._last_move_non_blocking:
                         client._pending_sleep += seconds
 
-            def time(self):
-                if threading.get_ident() != sim_thread_id:
-                    return self._real_time.time()
-                return 0.0
-
-            def monotonic(self):
-                if threading.get_ident() != sim_thread_id:
-                    return self._real_time.monotonic()
-                return 0.0
-
-            def perf_counter(self):
-                if threading.get_ident() != sim_thread_id:
-                    return self._real_time.perf_counter()
-                return 0.0
-
-            def perf_counter_ns(self):
-                if threading.get_ident() != sim_thread_id:
-                    return self._real_time.perf_counter_ns()
-                return 0
-
-            def time_ns(self):
-                if threading.get_ident() != sim_thread_id:
-                    return self._real_time.time_ns()
-                return 0
+            # Keep real clocks: the IK solver and asyncio enforce deadlines
+            # using monotonic/perf_counter. Freezing them disables those limits.
 
         original_time_module = sys.modules.get("time")
         mock_time = MockTimeModule(original_time_module)
@@ -622,38 +600,15 @@ class PathVisualizer:
                 initial_tool,
                 initial_homed,
             )
-            # Tests always simulate in-process: the pool is rebuilt per test
-            # with warm-up disabled, so a cold spawn worker could not meet the
-            # timeout even when submission succeeds. The pool remains a
-            # best-effort optimization elsewhere, with the same in-process
-            # path as fallback.
-            use_pool = run.process_pool is not None and not _is_test_environment()
-            if use_pool:
-                try:
-                    result = await asyncio.wait_for(
-                        run.cpu_bound(_run_simulation_packed, sim_args),
-                        timeout=SIMULATION_TIMEOUT_S
-                        + 2.0,  # Extra buffer for process overhead
-                    )
-                except asyncio.TimeoutError:
-                    logger.error("Simulation subprocess timed out (sim_id=%d)", sim_id)
-                    return "Simulation timed out"
-                except Exception as e:
-                    logger.warning(
-                        "Subprocess simulation failed (sim_id=%d): %s, using thread",
-                        sim_id,
-                        e,
-                    )
-                    use_pool = False
-            if not use_pool:
-                # A worker thread (not inline) so the event loop keeps running
-                # and the script's own asyncio.run() has no running loop in its
-                # thread — async programs can't be simulated inline at all.
-                try:
-                    result = await asyncio.to_thread(_run_simulation_packed, sim_args)
-                except Exception as e2:
-                    logger.error("Thread simulation failed: %s", e2)
-                    return f"Simulation failed: {e2}"
+            from waldo_commander.services.isolated_preview import run_preview
+            try:
+                result = await run_preview(sim_args)
+            except asyncio.TimeoutError:
+                logger.error("Preview worker timed out and was stopped (sim_id=%d)", sim_id)
+                return "Preview exceeded 180 seconds; worker stopped. Reduce program size."
+            except Exception as error:
+                logger.exception("Preview worker failed (sim_id=%d)", sim_id)
+                return f"Preview failed: {error}"
 
             # A None result can happen during shutdown/test teardown.
             if result is None:

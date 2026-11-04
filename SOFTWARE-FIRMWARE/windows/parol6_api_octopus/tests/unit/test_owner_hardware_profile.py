@@ -10,16 +10,95 @@ from parol6.hardware_profile import (
     COMMISSIONING_MAX_DEG_S,
     COMMISSIONING_MAX_DEG_S2,
     MODEL_ZERO_OFFSET_DEG,
+    MODEL_SIGN,
     PROFILE,
     build_mapped_urdf,
+    model_to_owner_rad,
+    owner_to_model_rad,
 )
 from pinokin import Robot
+
+
+def test_j4_visual_half_turn_is_now_in_shared_geometry() -> None:
+    previous_offsets = np.array([90, -145.0088, 107.866, 53.4375, -125.15625, 90.5625])
+    np.testing.assert_allclose(
+        MODEL_ZERO_OFFSET_DEG - previous_offsets, [0, 0, 0, -180, 0, 0], atol=1e-12
+    )
+    np.testing.assert_array_equal(MODEL_SIGN, [1, 1, 1, -1, -1, -1])
+    for angles in (PROFILE.standby_deg, PROFILE.default_work_pose_deg):
+        owner = np.deg2rad(angles)
+        expected_model = MODEL_SIGN * owner + np.deg2rad(previous_offsets)
+        expected_model[3] -= np.pi
+        np.testing.assert_allclose(owner_to_model_rad(owner), expected_model, atol=1e-12)
+        np.testing.assert_allclose(model_to_owner_rad(expected_model), owner, atol=1e-12)
+
+
+def test_j4_correction_is_shared_by_fk_and_ik(monkeypatch) -> None:
+    from pinokin import IKSolver
+
+    mapped = Robot(build_mapped_urdf(PAROL6_ROBOT._stock_urdf_path))
+    stock = Robot(PAROL6_ROBOT._stock_urdf_path)
+    # Other pipeline tests select a TCP on the process-wide portable robot.
+    # Compare flange geometry consistently, restoring that TCP after this test.
+    if hasattr(PAROL6_ROBOT.robot, "_tool"):
+        monkeypatch.setattr(PAROL6_ROBOT.robot, "_tool", np.eye(4))
+    owner = np.deg2rad(PROFILE.default_work_pose_deg)
+    expected_pose = stock.fkine(owner_to_model_rad(owner))
+    np.testing.assert_allclose(mapped.fkine(owner), expected_pose, atol=2e-10)
+    np.testing.assert_allclose(PAROL6_ROBOT.robot.fkine(owner), expected_pose, atol=2e-10)
+    solver = IKSolver(mapped, max_restarts=0)
+    assert solver.solve(expected_pose, owner)
+    np.testing.assert_allclose(solver.q, owner, atol=1e-6)
+
+
+def test_shared_tcp_matches_previous_rotated_display(monkeypatch):
+    from parol6 import hardware_profile as hp
+    from pathlib import Path
+    import ast
+
+    corrected = Robot(build_mapped_urdf(PAROL6_ROBOT._stock_urdf_path))
+    old_offsets = MODEL_ZERO_OFFSET_DEG.copy()
+    old_offsets[3] = 53.4375
+    with monkeypatch.context() as patch:
+        patch.setattr(hp, 'MODEL_ZERO_OFFSET_DEG', old_offsets)
+        previous = Robot(build_mapped_urdf(PAROL6_ROBOT._stock_urdf_path))
+    # The old renderer added pi in mapped owner coordinates, after URDF origin.
+    poses = [np.zeros(6), PROFILE.standby_deg, PROFILE.default_work_pose_deg,
+             [-30, 40, 55, 115, -90, -60], [15, 65, 80, 220, -200, 120]]
+    for pose in poses:
+        q = np.deg2rad(pose)
+        old_display_q = q.copy()
+        old_display_q[3] += np.pi
+        np.testing.assert_allclose(corrected.fkine(q), previous.fkine(old_display_q), atol=2e-10)
+    # No second half-turn may be layered onto the GUI after this migration.
+    main = Path(__file__).resolve().parents[3] / 'waldo_commander/waldo_commander/main.py'
+    tree = ast.parse(main.read_text(encoding='utf-8'))
+    offsets = [n.value for n in ast.walk(tree) if isinstance(n, ast.keyword)
+               and n.arg == 'visual_joint_offsets_rad']
+    assert len(offsets) == 1 and ast.literal_eval(offsets[0]) == {}
+
+
+def test_j4_correction_does_not_shift_joint_step_zero_or_direction() -> None:
+    from parol6.config import deg_to_steps
+
+    zero_steps = np.empty(6, dtype=np.int32)
+    deg_to_steps(np.zeros(6), zero_steps)
+    np.testing.assert_array_equal(zero_steps, np.zeros(6, dtype=np.int32))
+    jog = np.zeros(6)
+    jog[3] = 1.0
+    deg_to_steps(jog, zero_steps)
+    np.testing.assert_array_equal(zero_steps, [0, 0, 0, 36, 0, 0])
+    assert PROFILE.joints[3].home_raw == "-"
+    assert PROFILE.joints[3].positive_raw == "+"
+    assert PROFILE.joints[3].minimum_deg == 0.0
+    assert PROFILE.joints[3].maximum_deg == 232.694
 
 
 def test_owner_profile_is_loaded_exactly() -> None:
     assert PROFILE.robot_id == "PAROL6-MATTJ-001"
     assert PROFILE.board == "BTT_OCTOPUS_PRO_V1_1_H723ZE"
-    assert PROFILE.home_order == ("J1", "J2", "J3", "J4", "J6", "J5")
+    assert PROFILE.home_order == ("J1", "J2", "J3", "J4", "J5", "J6")
+    assert PROFILE.home_groups == (("J1", "J2"), ("J3", "J4", "J5", "J6"))
     assert PROFILE.j1_home_mode_default == "MANUAL"
     assert PROFILE.j1_auto_home_available
     np.testing.assert_allclose(
@@ -34,11 +113,11 @@ def test_owner_profile_is_loaded_exactly() -> None:
         ],
     )
     np.testing.assert_array_equal(PROFILE.pulses_per_degree, [114, 356, 161, 36, 36, 89])
-    np.testing.assert_allclose(PROFILE.standby_deg, [0, 0, 0, 0, -130, 0])
-    np.testing.assert_allclose(PROFILE.default_work_pose_deg, [0, 30, 30, 20, -170, 30])
-    assert PROFILE.initial_speed_cap_percent == 80
-    np.testing.assert_allclose(COMMISSIONING_MAX_DEG_S, [36, 36, 36, 36, 36, 36])
-    np.testing.assert_allclose(COMMISSIONING_MAX_DEG_S2, [96, 96, 96, 96, 96, 96])
+    np.testing.assert_allclose(PROFILE.standby_deg, [0, 0, 0, 0, -50, 0])
+    np.testing.assert_allclose(PROFILE.default_work_pose_deg, [0, 30, 30, 53, -170, 30])
+    assert PROFILE.initial_speed_cap_percent == 100
+    np.testing.assert_allclose(COMMISSIONING_MAX_DEG_S, [45, 45, 45, 45, 45, 45])
+    np.testing.assert_allclose(COMMISSIONING_MAX_DEG_S2, [120, 120, 120, 120, 120, 120])
 
 
 def test_effective_step_conversion_matches_measured_profile() -> None:

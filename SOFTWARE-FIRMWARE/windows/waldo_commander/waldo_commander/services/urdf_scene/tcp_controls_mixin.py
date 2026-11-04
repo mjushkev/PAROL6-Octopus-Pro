@@ -14,7 +14,7 @@ The TCP ball behavior depends on RobotAppearanceMode:
 import asyncio
 import logging
 import math
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 import numpy as np
 import waldoctl
@@ -68,7 +68,7 @@ class TCPControlsMixin:
 
         self._tcp_cartesian_move_callback: Callable[[list[float]], None] | None = None
         self._tcp_cartesian_move_start_callback: Callable[[], None] | None = None
-        self._tcp_cartesian_move_end_callback: Callable[[], None] | None = None
+        self._tcp_cartesian_move_end_callback: Callable[[], Awaitable[None] | None] | None = None
         self._tcp_drag_start_rot_deg: tuple[float, float, float] | None = None
         self._tcp_ball: Any | None = None
         self._tcp_ball_dragging: bool = False
@@ -118,7 +118,7 @@ class TCPControlsMixin:
         """Register callback to be called when a TCP TransformControls drag starts."""
         self._tcp_cartesian_move_start_callback = callback
 
-    def on_tcp_cartesian_move_end(self, callback: Callable[[], None]) -> None:
+    def on_tcp_cartesian_move_end(self, callback: Callable[[], Awaitable[None] | None]) -> None:
         """Register callback to be called when a TCP TransformControls drag ends."""
         self._tcp_cartesian_move_end_callback = callback
 

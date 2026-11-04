@@ -10,6 +10,7 @@ import numpy as np
 from parol6.config import (
     COLLISION_JOG_LOOKAHEAD_S,
     JOG_MIN_STEPS,
+    INTERVAL_S,
     LIMITS,
     rad_to_steps,
     speed_steps_to_rad_scalar,
@@ -77,8 +78,8 @@ class HomeState(Enum):
 class HomeCommand(MotionCommand[HomeCmd]):
     """
     A non-blocking command that tells the robot to perform its internal homing sequence.
-    Reached only while the robot is unhomed — the planner routes HOME from an
-    already-referenced robot to a planned return move instead.
+    Also used when a referenced robot rests on J2/J3 home switches: those
+    active inputs override the planner's cached-home return-move shortcut.
     """
 
     PARAMS_TYPE = HomeCmd
@@ -93,7 +94,9 @@ class HomeCommand(MotionCommand[HomeCmd]):
         super().__init__(p)
         self.state = HomeState.START
         self.start_cmd_counter = 10
-        self.timeout_counter = 4500
+        # Bounded 270-degree searches, switch release/latch and standby.
+        # The firmware's independent communication watchdog is unchanged.
+        self.timeout_counter = int(600.0 / INTERVAL_S)
 
     def execute_step(self, state: "ControllerState") -> ExecutionStatusCode:
         """Manages the homing command and monitors for completion using a state machine."""
@@ -116,7 +119,8 @@ class HomeCommand(MotionCommand[HomeCmd]):
             self.timeout_counter -= 1
             if self.timeout_counter <= 0:
                 self.fail(make_error(ErrorCode.MOTN_HOME_TIMEOUT))
-                self.stop_and_idle(state)
+                state.enabled = False
+                state.Command_out = CommandCode.DISABLE
                 return ExecutionStatusCode.FAILED
             return ExecutionStatusCode.EXECUTING
 
@@ -130,7 +134,8 @@ class HomeCommand(MotionCommand[HomeCmd]):
             self.timeout_counter -= 1
             if self.timeout_counter <= 0:
                 self.fail(make_error(ErrorCode.MOTN_HOME_TIMEOUT))
-                self.stop_and_idle(state)
+                state.enabled = False
+                state.Command_out = CommandCode.DISABLE
                 return ExecutionStatusCode.FAILED
 
         return ExecutionStatusCode.EXECUTING
@@ -178,7 +183,6 @@ class JogJCommand(MotionCommand[JogJCmd]):
                     1 if s > 0 else -1
                 )
         self.start_timer(self.p.duration)
-        self._jog_initialized = False
 
     def execute_step(self, state: "ControllerState") -> ExecutionStatusCode:
         """Execute one tick of joint jogging via StreamingExecutor."""
@@ -186,6 +190,10 @@ class JogJCommand(MotionCommand[JogJCmd]):
 
         # Sync position on first tick
         if not self._jog_initialized:
+            # A cancelled jog may leave the shared executor active at its old
+            # position. New commands must start from the current reference;
+            # fast-path parameter refreshes keep this command initialized.
+            se.reset()
             steps_to_rad(state.Position_in, self._q_rad_buf)
             se.sync_position(self._q_rad_buf)
             self._jog_initialized = True
@@ -194,7 +202,7 @@ class JogJCommand(MotionCommand[JogJCmd]):
 
         if stop_reason:
             self._jog_vel_rad.fill(0.0)
-            se.set_jog_velocity(self._jog_vel_rad)
+            se.set_bounded_jog_velocity(self._jog_vel_rad)
             pos_rad, vel, finished = se.tick()
             self._q_rad_buf[:] = pos_rad
             rad_to_steps(self._q_rad_buf, self._steps_buf)
@@ -210,7 +218,7 @@ class JogJCommand(MotionCommand[JogJCmd]):
                 return ExecutionStatusCode.COMPLETED
             return ExecutionStatusCode.EXECUTING
 
-        se.set_jog_velocity(self._jog_vel_rad)
+        se.set_bounded_jog_velocity(self._jog_vel_rad)
         pos_rad, _vel, _finished = se.tick()
 
         # Never stream a config that collides or approaches collision: the

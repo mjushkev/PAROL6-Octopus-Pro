@@ -27,6 +27,7 @@ class ErrorCode(IntEnum):
     MOTN_SETUP_FAILED = 33
     MOTN_TICK_FAILED = 34
     MOTN_NOT_HOMED = 35
+    MOTN_LIMIT_REACHED = 36
 
     # Communication / protocol
     COMM_QUEUE_FULL = 40

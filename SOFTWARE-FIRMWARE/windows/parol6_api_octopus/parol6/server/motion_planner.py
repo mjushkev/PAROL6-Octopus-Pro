@@ -708,6 +708,7 @@ class MotionPlanner:
         self._shutdown_event: EventType = multiprocessing.Event()
         self._ready_event: EventType = multiprocessing.Event()
         self._process: multiprocessing.Process | None = None
+        self._pending_commands: set[int] = set()
 
     # -- lifecycle --
 
@@ -769,6 +770,7 @@ class MotionPlanner:
         # Drain queues to avoid BrokenPipeError on GC
         _drain_queue(self._command_queue)
         _drain_queue(self._segment_queue)
+        self._pending_commands.clear()
         logger.debug("Motion planner stopped")
 
     @property
@@ -780,6 +782,13 @@ class MotionPlanner:
     def submit(self, msg: PlannerMessage) -> None:
         """Send a message to the planner (non-blocking)."""
         self._command_queue.put_nowait(msg)
+        if isinstance(msg, PlanCommand):
+            self._pending_commands.add(msg.command_index)
+
+    @property
+    def pending(self) -> bool:
+        """Accepted commands whose segments have not reached the player yet."""
+        return bool(self._pending_commands)
 
     def sync_position(self, position_in: np.ndarray) -> None:
         """Update the planner's position tracking."""
@@ -811,13 +820,18 @@ class MotionPlanner:
     def cancel(self) -> None:
         """Cancel all pending work in the planner."""
         self.submit(CancelAll())
+        self._pending_commands.clear()
 
     # -- planner → main --
 
     def poll_segment(self) -> Segment | None:
         """Non-blocking poll for a computed segment. Returns None if empty."""
         try:
-            return self._segment_queue.get_nowait()
+            segment = self._segment_queue.get_nowait()
+            self._pending_commands.discard(segment.command_index)
+            if isinstance(segment, TrajectorySegment):
+                self._pending_commands.difference_update(segment.blend_consumed_indices)
+            return segment
         except queue.Empty:
             return None
 

@@ -21,6 +21,7 @@ from waldo_commander.state import ShapeChange, ToolAction, ToolSelection
 
 logger = logging.getLogger(__name__)
 
+
 _LITERAL_LIST_RE = re.compile(
     r"(?:move_j|move_l|move_c|move_s|move_p)\s*\(\s*(?:\w+\s*=\s*)?\["
     r"\s*[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
@@ -573,20 +574,29 @@ class PathPreviewClient:
                         # nothing renders — no segment, no marker.
                         if result.tcp_poses.shape[0] == 0 and result.error is not None:
                             line_no = self._get_caller_line_number()
-                            self.accumulated_errors.append(
-                                f"Line {line_no}: {result.error.title}"
-                            )
+                            diagnostic = f"Line {line_no}: {result.error.title}"
+                            if diagnostic not in self.accumulated_errors:
+                                self.accumulated_errors.append(diagnostic)
                             self._collect_failed_target(
                                 line_no, move_type, args, kwargs
                             )
+                            return False
                         else:
                             self._collect_from_result(result, mt)
+                            if result.error is not None:
+                                line_no = self._get_caller_line_number()
+                                diagnostic = f"Line {line_no}: {result.error.title}"
+                                if diagnostic not in self.accumulated_errors:
+                                    self.accumulated_errors.append(diagnostic)
+                                return False
                     return True
                 except Exception as e:
                     self._first_motion_seen = True
                     line_no = self._get_caller_line_number()
-                    self.accumulated_errors.append(f"Line {line_no}: {e}")
-                    logger.warning("%s failed: %s", name, e)
+                    diagnostic = f"Line {line_no}: {e}"
+                    if diagnostic not in self.accumulated_errors:
+                        self.accumulated_errors.append(diagnostic)
+                        logger.warning("%s failed: %s", name, e)
                     # Still create a target for the failed move so the user
                     # can see and drag it to a valid position
                     self._collect_failed_target(

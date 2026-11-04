@@ -488,6 +488,15 @@ PANEL_RESIZE_CONFIG = {
             "minHeight": 300,
             "group": "top",
         },
+        "io": {
+            "selector": ".top-panels-container .io-panel",
+            "minWidth": 340,
+            "minHeight": 160,
+            "defaultWidth": 380,
+            "defaultHeight": 200,
+            "autoFitContent": True,
+            "group": "top",
+        },
         "response": {
             "selector": ".bottom-panels-container .response-panel",
             "minWidth": 300,
@@ -945,6 +954,10 @@ body.body--light .wc-mode-autopilot  { --mode-accent-text: var(--color-violet-70
 
 .resizable-panel { overflow: hidden !important; }
 
+/* The I/O panel is measured from its actual contents. Scroll only when the
+   viewport is too short to show the fitted panel. */
+.top-panels-container .io-panel { overflow: auto !important; }
+
 /* Panel content is interactive when visible */
 .left-panels-container .overlay-card { pointer-events: auto; }
 
@@ -960,6 +973,44 @@ body.body--light .wc-mode-autopilot  { --mode-accent-text: var(--color-violet-70
 /* Bottom panels appear to come from underneath the tab bar */
 .bottom-panels-container .q-tab-panel.overlay-card {
   border-bottom-left-radius: 0 !important;
+}
+
+/* Program panels use one Vue transition, without competing slide keyframes. */
+.top-panels-container .q-transition--wc-panel-enter-active,
+.top-panels-container .q-transition--wc-panel-leave-active,
+.top-panels-container > :is(.v-enter-active, .null-enter-active),
+.top-panels-container > :is(.v-leave-active, .null-leave-active) {
+  animation: none !important;
+  transition: transform 260ms cubic-bezier(0.22, 0.61, 0.36, 1) !important;
+  will-change: transform;
+}
+.top-panels-container .q-transition--wc-panel-enter-from,
+.top-panels-container .q-transition--wc-panel-leave-to,
+.top-panels-container > :is(.v-enter-from, .null-enter-from),
+.top-panels-container > :is(.v-leave-to, .null-leave-to) {
+  transform: translate3d(-100%, 0, 0);
+}
+.top-panels-container .q-transition--wc-panel-enter-to,
+.top-panels-container .q-transition--wc-panel-leave-from,
+.top-panels-container > :is(.v-enter-to, .null-enter-to),
+.top-panels-container > :is(.v-leave-from, .null-leave-from) {
+  transform: translate3d(0, 0, 0);
+}
+/* Match Quasar's built-in leave positioning: old and new panels overlap,
+   rather than stacking vertically for the duration of the transition. */
+.top-panels-container .q-transition--wc-panel-leave-active,
+.top-panels-container > :is(.v-leave-active, .null-leave-active) {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .top-panels-container .q-transition--wc-panel-enter-active,
+  .top-panels-container .q-transition--wc-panel-leave-active,
+  .top-panels-container > :is(.v-enter-active, .null-enter-active),
+  .top-panels-container > :is(.v-leave-active, .null-leave-active) {
+    transition-duration: 0ms !important;
+  }
 }
 
 /* Custom slide animations for left panels - override Quasar transitions */
@@ -1352,10 +1403,25 @@ body.body--light .wc-mode-autopilot  { --mode-accent-text: var(--color-violet-70
   background: transparent !important;
 }
 
-/* Help dialog - expand to fit content */
+/* Compact Help; long tutorials scroll inside the card. */
 .help-dialog-card {
-  max-width: 95vw;
-  max-height: 95vh;
+  width: min(600px, calc(100vw - 32px));
+  height: min(480px, calc(100dvh - 32px));
+  max-width: calc(100vw - 32px) !important;
+  max-height: calc(100dvh - 32px);
+}
+.help-dialog-card .help-tabs-column {
+  width: 48px;
+}
+.help-dialog-card .q-scrollarea__content,
+.help-dialog-card .q-stepper {
+  width: 100% !important;
+  min-width: 0;
+}
+.help-dialog-card video {
+  width: 100%;
+  max-height: 180px !important;
+  object-fit: contain;
 }
 
 /* ========== Keyboard Key Styling ========== */

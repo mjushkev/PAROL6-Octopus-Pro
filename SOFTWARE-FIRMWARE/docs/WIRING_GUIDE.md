@@ -1,3 +1,7 @@
+> Subsystem/history reference. For current configuration and startup, use
+> [Current build](../../docs/CURRENT_BUILD.md) and [Setup](../../docs/SETUP.md).
+> Dated firmware versions and settings in this document describe that subsystem/revision.
+
 # PAROL6 Matt J - full wiring tutorial
 
 **Revision:** 0.3 - owner-reported wired and motion-proven, USB-first, 2026-08-17

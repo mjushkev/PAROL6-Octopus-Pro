@@ -1,0 +1,27 @@
+{
+  "as_of": "2026-11-04",
+  "purpose": "Observed installed environment for agent diagnosis; not a portable dependency lock.",
+  "python": "3.12.14",
+  "packages": {
+    "numpy": "2.3.5",
+    "scipy": "1.17.1",
+    "numba": "0.67.0",
+    "ruckig": "0.19.4",
+    "interpolatepy": "3.1.0",
+    "psutil": "7.2.2",
+    "msgspec": "0.21.1",
+    "ormsgpack": "1.12.2",
+    "nicegui": "0.0.0.post6947.dev0+be1d73b5",
+    "waldoctl": "0.7.0",
+    "pytest": "9.1.1",
+    "pytest-asyncio": "1.4.0",
+    "pytest-timeout": "2.4.0",
+    "urchin": "0.0.30",
+    "xxhash": "4.0.1",
+    "numpy-stl": "4.0.0",
+    "opencv-python-headless": "5.0.0.93",
+    "fastmcp": "3.4.7",
+    "platformio": "6.2.0",
+    "pyelftools": "0.33"
+  }
+}

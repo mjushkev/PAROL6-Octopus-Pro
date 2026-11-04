@@ -255,6 +255,56 @@
         return window.innerHeight - config.constraints.viewportMarginY;
     }
 
+    function fitPanelToContent(panelId) {
+        const panelConfig = config.panels[panelId];
+        if (!panelConfig || !panelConfig.autoFitContent) return false;
+
+        const panel = document.querySelector(panelConfig.selector);
+        const containerSelector = panelConfig.group === 'top'
+            ? config.selectors.topContainer
+            : config.selectors.bottomContainer;
+        const container = containerSelector
+            ? document.querySelector(containerSelector)
+            : null;
+        if (!panel || !container || panel.offsetParent === null) return false;
+
+        const minWidth = panelConfig.minWidth || 200;
+        const minHeight = panelConfig.minHeight || 100;
+        const requestedWidth = Math.max(
+            minWidth,
+            panelConfig.defaultWidth || 0,
+            panel.scrollWidth
+        );
+        const requestedHeight = Math.max(minHeight, Math.ceil(panel.scrollHeight));
+        const width = Math.min(getMaxWidth(), requestedWidth);
+        const height = Math.min(getMaxHeight(), requestedHeight);
+
+        container.style.width = width + 'px';
+        container.style.height = height + 'px';
+        savePanelSize(panel, width, height);
+        console.log('[PanelResize] Content-fit size for', panelId + ':', width, 'x', height);
+        return true;
+    }
+
+    function schedulePanelContentFit(panelId, retries = 0) {
+        requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+                if (fitPanelToContent(panelId) || retries >= 8) return;
+                setTimeout(() => schedulePanelContentFit(panelId, retries + 1), 40);
+            });
+        });
+    }
+
+    let contentFitResizeTimer = null;
+    window.addEventListener('resize', () => {
+        clearTimeout(contentFitResizeTimer);
+        contentFitResizeTimer = setTimeout(() => {
+            for (const [panelId, panelConfig] of Object.entries(config.panels)) {
+                if (panelConfig.autoFitContent) schedulePanelContentFit(panelId);
+            }
+        }, 100);
+    });
+
     // ========== Resize State ==========
     let isResizing = false;
     let resizeType = null;
@@ -594,20 +644,75 @@
             const savedSize = getSavedPanelSize(panelId);
             const panelConfig = config.panels[panelId] || {};
 
-            if (savedSize && container) {
+            if (panelConfig.autoFitContent && container) {
+                const minWidth = panelConfig.minWidth || 200;
+                const width = Math.min(
+                    getMaxWidth(),
+                    Math.max(minWidth, panelConfig.defaultWidth || minWidth)
+                );
+                const minHeight = panelConfig.minHeight || 100;
+                const requestedHeight = panelConfig.defaultHeight || minHeight;
+                const height = Math.min(
+                    getMaxHeight(), Math.max(minHeight, requestedHeight)
+                );
+                container.style.width = width + 'px';
+                container.style.height = height + 'px';
+                console.log('[PanelResize] Pre-set content-fit size:', width, 'x', height);
+                schedulePanelContentFit(panelId);
+            } else if (savedSize && container) {
                 if (savedSize.width) {
-                    container.style.width = savedSize.width + 'px';
+                    const minWidth = panelConfig.minWidth || 200;
+                    const width = Math.min(
+                        getMaxWidth(), Math.max(minWidth, savedSize.width)
+                    );
+                    container.style.width = width + 'px';
+                } else if (panelConfig.defaultWidth) {
+                    const minWidth = panelConfig.minWidth || 200;
+                    const width = Math.min(
+                        getMaxWidth(), Math.max(minWidth, panelConfig.defaultWidth)
+                    );
+                    container.style.width = width + 'px';
                 }
                 if (savedSize.height) {
-                    container.style.height = savedSize.height + 'px';
+                    const minHeight = panelConfig.minHeight || 100;
+                    const height = Math.min(
+                        getMaxHeight(), Math.max(minHeight, savedSize.height)
+                    );
+                    container.style.height = height + 'px';
+                } else if (panelConfig.defaultHeight || panelConfig.minHeight) {
+                    const requestedHeight = panelConfig.defaultHeight
+                        || panelConfig.minHeight;
+                    const minHeight = panelConfig.minHeight || 100;
+                    const height = Math.min(
+                        getMaxHeight(), Math.max(minHeight, requestedHeight)
+                    );
+                    container.style.height = height + 'px';
                 }
                 console.log('[PanelResize] Pre-set container size:', savedSize.width, 'x', savedSize.height);
             } else if (container) {
-                // No saved size - use panel's minHeight or default
+                // First open - apply configured defaults before the panel slides in.
                 const viewportHeight = window.innerHeight;
-                const defaultHeight = panelConfig.minHeight || Math.min(Math.floor(viewportHeight * 0.5), 500);
-                container.style.height = defaultHeight + 'px';
-                console.log('[PanelResize] Pre-set default container height:', defaultHeight);
+                if (panelConfig.defaultWidth) {
+                    const minWidth = panelConfig.minWidth || 200;
+                    const width = Math.min(
+                        getMaxWidth(), Math.max(minWidth, panelConfig.defaultWidth)
+                    );
+                    container.style.width = width + 'px';
+                }
+                const defaultHeight = panelConfig.defaultHeight
+                    || panelConfig.minHeight
+                    || Math.min(Math.floor(viewportHeight * 0.5), 500);
+                const minHeight = panelConfig.minHeight || 100;
+                const height = Math.min(
+                    getMaxHeight(), Math.max(minHeight, defaultHeight)
+                );
+                container.style.height = height + 'px';
+                console.log(
+                    '[PanelResize] Pre-set default container size:',
+                    container.style.width,
+                    'x',
+                    height
+                );
             }
         }
 

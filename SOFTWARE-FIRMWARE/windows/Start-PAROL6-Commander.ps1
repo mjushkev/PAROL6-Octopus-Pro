@@ -60,6 +60,24 @@ if ($Mode -eq "Hardware") {
 }
 
 $existingWeb = Get-NetTCPConnection -LocalPort $WebPort -State Listen -ErrorAction SilentlyContinue
+$existingController = Get-NetUDPEndpoint -LocalPort $ControllerPort -ErrorAction SilentlyContinue
+if ($existingWeb -or $existingController) {
+    # Do not silently present an old controller as the newly updated software.
+    # Never kill a robot process automatically: its shutdown may release hold.
+    $latestSource = Get-ChildItem -LiteralPath $apiRoot,$commanderRoot -Recurse -File -Filter '*.py' |
+        Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+    foreach ($ownerPid in @($existingWeb.OwningProcess) + @($existingController.OwningProcess) | Select-Object -Unique) {
+        if (-not $ownerPid) { continue }
+        $ownerProcess = Get-CimInstance Win32_Process -Filter "ProcessId=$ownerPid"
+        if ($ownerProcess.CommandLine -notmatch '-m (parol6.server.cli|waldo_commander.main)' -or
+            $ownerProcess.CreationDate.ToUniversalTime() -lt $latestSource.LastWriteTimeUtc) {
+            throw "An old or unrelated process owns Commander ports. Support the arm and remove motor power before stopping old services; then launch again. No process was stopped automatically."
+        }
+    }
+    if (-not $existingWeb -or -not $existingController) {
+        throw "Only part of Commander is running. Do not start duplicate robot services; safely stop the old session first."
+    }
+}
 if (-not $existingWeb) {
     $controllerArgs = @(
         "-u", "-m", "parol6.server.cli",
@@ -118,7 +136,7 @@ if (-not $NoBrowser) {
 Write-Host "PAROL6 Commander is running at $url"
 Write-Host "Robot profile: PAROL6-MATTJ-001"
 if ($Mode -eq "Hardware") {
-    Write-Host "Hardware mode: $ComPort, checksum-gated P6B1 transport, all-joint 80% motion envelope."
+    Write-Host "Hardware mode: $ComPort, checksum-gated P6B1 transport, all-joint 100% motion envelope."
     Write-Warning "Physical collision checking is not yet available on this Windows runtime. Use no tool, clear the work area, and keep the main-power E-stop within reach during acceptance testing."
 } else {
     Write-Host "Mode: safe simulator (no physical motion)."

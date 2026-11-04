@@ -2,8 +2,8 @@
 
 PAROL6's URDF stores each moving link as one STL even though the mesh contains
 many disconnected physical pieces (covers, housings, shafts, and hardware).
-Splitting on shared triangle vertices lets the UI color those pieces without
-changing the kinematic or collision models.
+Surface-edge connectivity separates touching shells without changing the
+kinematic or collision models. Legacy vertex groups retain stable color IDs.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ class MeshComponent:
     index: int
     path: Path
     triangle_count: int
+    parent_index: int = 0
 
 
 def _binary_triangle_records(data: bytes) -> tuple[bytes, list[bytes]] | None:
@@ -98,6 +99,46 @@ def _write_binary_stl(path: Path, header: bytes, records: list[bytes]) -> None:
             stream.write(record)
 
 
+def _separate_touching_parts(records: list[bytes]) -> list[tuple[list[int], int]]:
+    """Separate clean shell seams while retaining legacy component IDs.
+
+    A vertex contact or an edge shared by several shells is not a surface
+    connection. Complex non-manifold motor meshes can fragment into slivers;
+    leave those assemblies intact rather than inventing hundreds of parts.
+    """
+    original = _connected_triangle_groups(records)
+    parent = list(range(len(records)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    edges: dict[tuple, list[int]] = {}
+    for i, record in enumerate(records):
+        values = struct.unpack_from("<12f", record)
+        vertices = [_vertex_key(*values[j:j + 3]) for j in (3, 6, 9)]
+        for a, b in ((0, 1), (1, 2), (2, 0)):
+            if vertices[a] != vertices[b]:
+                edges.setdefault(tuple(sorted((vertices[a], vertices[b]))), []).append(i)
+    for owners in edges.values():
+        if len(owners) == 2:
+            parent[find(owners[0])] = find(owners[1])
+
+    retained, added = [], []
+    for old_index, triangles in enumerate(original, 1):
+        shells: dict[int, list[int]] = {}
+        for i in triangles:
+            shells.setdefault(find(i), []).append(i)
+        groups = sorted(shells.values(), key=lambda g: (-len(g), g[0]))
+        if any(len(g) < max(1, len(triangles) * .02) for g in groups):
+            groups = [triangles]
+        retained.append((groups[0], old_index))
+        added.extend((group, old_index) for group in groups[1:])
+    return retained + added
+
+
 def split_stl_components(source: Path, cache_root: Path) -> list[MeshComponent]:
     """Return cached connected components for ``source``.
 
@@ -113,7 +154,7 @@ def split_stl_components(source: Path, cache_root: Path) -> list[MeshComponent]:
 
     header, records = parsed
     digest = hashlib.sha256(data).hexdigest()[:16]
-    output_dir = Path(cache_root) / f"{source.stem}-{digest}"
+    output_dir = Path(cache_root) / f"{source.stem}-{digest}-shells-v2"
     manifest_path = output_dir / "manifest.json"
 
     if manifest_path.exists():
@@ -124,6 +165,7 @@ def split_stl_components(source: Path, cache_root: Path) -> list[MeshComponent]:
                     index=int(item["index"]),
                     path=output_dir / str(item["file"]),
                     triangle_count=int(item["triangles"]),
+                    parent_index=int(item["parent_index"]),
                 )
                 for item in manifest["components"]
             ]
@@ -132,15 +174,15 @@ def split_stl_components(source: Path, cache_root: Path) -> list[MeshComponent]:
         except (KeyError, TypeError, ValueError, OSError, json.JSONDecodeError):
             pass
 
-    groups = _connected_triangle_groups(records)
+    groups = _separate_touching_parts(records)
     output_dir.mkdir(parents=True, exist_ok=True)
     components: list[MeshComponent] = []
-    for index, triangle_indices in enumerate(groups, start=1):
+    for index, (triangle_indices, parent_index) in enumerate(groups, start=1):
         filename = f"part-{index:02d}.stl"
         path = output_dir / filename
         _write_binary_stl(path, header, [records[i] for i in triangle_indices])
         components.append(
-            MeshComponent(index=index, path=path, triangle_count=len(triangle_indices))
+            MeshComponent(index=index, path=path, triangle_count=len(triangle_indices), parent_index=parent_index)
         )
 
     manifest_path.write_text(
@@ -153,6 +195,7 @@ def split_stl_components(source: Path, cache_root: Path) -> list[MeshComponent]:
                         "index": component.index,
                         "file": component.path.name,
                         "triangles": component.triangle_count,
+                        "parent_index": component.parent_index,
                     }
                     for component in components
                 ],

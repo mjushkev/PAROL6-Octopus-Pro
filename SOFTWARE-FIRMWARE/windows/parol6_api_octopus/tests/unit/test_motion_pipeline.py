@@ -28,11 +28,14 @@ from parol6.server.motion_planner import (
 from parol6.server.segment_player import SegmentPlayer
 from parol6.server.state import ControllerState
 
-# Valid PAROL6 joint angles within limits (same as test_dry_run_blend.py)
-HOME = [90.0, -90.0, 180.0, 0.0, 0.0, 180.0]
-W1 = [80.0, -80.0, 190.0, 10.0, 10.0, 190.0]
-W2 = [70.0, -70.0, 200.0, 20.0, 20.0, 200.0]
-W3 = [60.0, -60.0, 210.0, 30.0, 30.0, 210.0]
+from parol6.hardware_profile import PROFILE
+
+# Exercise the same pipeline using this robot's calibrated coordinate system.
+HOME = PROFILE.standby_deg.tolist()
+W1, W2, W3 = [
+    (PROFILE.standby_deg + np.array([-1, 1, 1, 1, -1, 1]) * distance).tolist()
+    for distance in (10.0, 20.0, 30.0)
+]
 
 
 def _home_steps() -> np.ndarray:

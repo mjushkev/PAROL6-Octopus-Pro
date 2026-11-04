@@ -27,7 +27,7 @@ class HelpMenu:
 
         with self._dialog:
             with ui.card().classes("overlay-card help-dialog-card p-0 overflow-hidden"):
-                with ui.row().classes("gap-0"):
+                with ui.row().classes("gap-0 w-full h-full flex-nowrap"):
                     with ui.column().classes("help-tabs-column shrink-0"):
                         with (
                             ui.tabs()
@@ -47,7 +47,7 @@ class HelpMenu:
                                 .mark("tab-quickstart")
                             )
 
-                    with ui.column().classes("flex-1 gap-0 overflow-hidden"):
+                    with ui.column().classes("flex-1 min-w-0 h-full gap-0 overflow-hidden"):
                         with (
                             ui.row()
                             .classes("w-full items-center px-4 py-2 shrink-0")
@@ -71,23 +71,21 @@ class HelpMenu:
 
                         with (
                             ui.tab_panels(tabs, value=quickstart_tab)
-                            .classes("w-full overflow-hidden")
+                            .classes("w-full flex-1 min-h-0 overflow-hidden")
                             .props(
                                 "animated transition-prev=slide-up transition-next=slide-down"
                             )
                         ):
-                            with ui.tab_panel(keybindings_tab).classes("p-0"):
+                            with ui.tab_panel(keybindings_tab).classes("p-0 h-full"):
                                 with (
                                     ui.scroll_area()
-                                    .classes("w-full")
-                                    .style("max-height: 80vh;")
+                                    .classes("w-full h-full")
                                 ):
                                     self._build_keybindings_content()
 
                             with (
                                 ui.tab_panel(quickstart_tab)
-                                .classes("p-0")
-                                .style("width: 720px; height: 700px; max-height: 85vh;")
+                                .classes("p-0 h-full")
                             ):
                                 self._build_quickstart_stepper()
 

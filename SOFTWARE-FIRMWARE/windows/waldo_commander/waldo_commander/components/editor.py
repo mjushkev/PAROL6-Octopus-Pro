@@ -1,7 +1,9 @@
 """Program editor component with script execution and command palette."""
 
 import asyncio
+import ast
 import logging
+import math
 import re
 from typing import Any, Callable
 
@@ -23,6 +25,7 @@ from waldo_commander.services.control_lease import control_mode
 from waldo_commander.services.motion_recorder import motion_recorder
 from waldo_commander.state import (
     simulation_state,
+    robot_state,
     ui_state,
 )
 from waldo_commander.services.command_discovery import (
@@ -293,6 +296,33 @@ class EditorPanel(FileOperationsMixin):
             return
         motion_recorder.capture_current_pose()
 
+    def capture_new_point(self) -> None:
+        """Append a taught point; ordinary capture never overwrites a move."""
+        if is_any_program_running() or is_any_program_recording():
+            ui.notify("Stop playback/recording before capturing a point.", type="warning")
+            return
+        textarea = ui_state.active_textarea
+        try:
+            body = ast.parse(str(textarea.value or "") if textarea else "").body
+        except SyntaxError:
+            ui.notify("Fix the program syntax before adding a point.", type="warning")
+            return
+        if not any(isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == "rbt" for target in node.targets
+        ) for node in body):
+            ui.notify("Create a New program to teach points; this script has no top-level rbt client.", type="warning")
+            return
+        n = ui_state.active_robot.joints.count
+        angles = motion_recorder._get_current_angles()
+        if (not waldoctl.commander.status.connected or not robot_state.homed
+                or len(waldoctl.commander.status.joints.angles) < n
+                or len(angles) != n or not all(math.isfinite(v) for v in angles)
+                or len(robot_state.speeds) != n
+                or any(not math.isfinite(v) or abs(v) > 0.001 for v in robot_state.speeds)):
+            ui.notify("Connect and home the robot, then wait until it stops before capture.", type="warning")
+            return
+        motion_recorder.capture_current_pose(ui_state.capture_move_type, append=True)
+
     def _replace_lines_with_pose(self, from_line: int, to_line: int) -> None:
         textarea = ui_state.active_textarea
         if textarea is None:
@@ -307,16 +337,8 @@ class EditorPanel(FileOperationsMixin):
         tip = ui_state.capture_pose_tooltip
         if tip is None or tip.is_deleted:
             return
-        if self._cursor_selection is not None:
-            tip.set_text(self._CAPTURE_TIP_REPLACE)
-            return
-        target, blocked = self._reteach_state()
-        if target is not None:
-            tip.set_text(self._CAPTURE_TIP_RETEACH)
-        elif blocked:
-            tip.set_text(self._CAPTURE_TIP_BLOCKED)
-        else:
-            tip.set_text(self._CAPTURE_TIP_INSERT)
+        label = "joint" if ui_state.capture_move_type == "joints" else "straight-line"
+        tip.set_text(f"Add {label} point; keeps the Ready return last (does not move the robot)")
 
     def _reteach_at_cursor(self) -> None:
         """Overwrite the move at the cursor with the robot's current position.

@@ -138,6 +138,7 @@ class StatusCommand(QueryCommand[StatusCmd]):
                 pose=cache.pose.tolist(),
                 angles=cache.angles_deg.tolist(),
                 speeds=cache.speeds_rad_s.tolist(),
+                homed=bool(all(state.Homed_in[:6])),
                 io=cache.io.tolist(),
                 tool_status=[
                     ts.key,

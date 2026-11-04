@@ -1,5 +1,9 @@
 # PAROL6 Python API
 
+> This is the owner-specific Octopus fork. Start with the repository
+> [setup guide](../../../docs/SETUP.md) and [current build](../../../docs/CURRENT_BUILD.md).
+> Upstream examples/settings below are reference material, not this robot's calibration.
+
 Python client and controller for PAROL6 robot arms, implementing the [waldoctl](https://github.com/Jepson2k/waldoctl) robot interface. Any application built against the waldoctl ABCs (e.g., [PAROL Web Commander](https://github.com/PCrnjak/PAROL-Web-Commander)) can use this package as a drop-in backend.
 
 This package provides:

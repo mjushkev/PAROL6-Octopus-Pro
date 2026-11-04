@@ -167,6 +167,11 @@ class StatusCache:
         # All-joints-homed tracking field
         self._homed: bool = False
 
+        # Live switch telemetry for the maintenance-only J2 input viewer.
+        self._home_sensor_bits: int = 0
+        self._home_sensor_valid: bool = False
+        self._home_sensor_raw_available: bool = False
+
         # Self-collision viz tracking
         self._collision_active: bool = False
         self._collision_pairs: tuple[tuple[str, str], ...] = ()
@@ -514,6 +519,16 @@ class StatusCache:
         if homed_changed:
             self._homed = homed
 
+        home_sensor_changed = (
+            self._home_sensor_bits != state.home_sensor_bits
+            or self._home_sensor_valid != state.home_sensor_valid
+            or self._home_sensor_raw_available != state.home_sensor_raw_available
+        )
+        if home_sensor_changed:
+            self._home_sensor_bits = int(state.home_sensor_bits) & 0xFFFF
+            self._home_sensor_valid = bool(state.home_sensor_valid)
+            self._home_sensor_raw_available = bool(state.home_sensor_raw_available)
+
         collision_changed = (
             self._collision_active != state.collision_active
             or self._collision_pairs != state.collision_pairs
@@ -544,6 +559,7 @@ class StatusCache:
             or homed_changed
             or collision_changed
             or depth_changed
+            or home_sensor_changed
         ):
             self._binary_dirty = True
 
@@ -577,6 +593,9 @@ class StatusCache:
                 scene_epoch=self._last_shapes_version,
                 accepted_index=self._accepted_index,
                 homed=self._homed,
+                home_sensor_bits=self._home_sensor_bits,
+                home_sensor_valid=self._home_sensor_valid,
+                home_sensor_raw_available=self._home_sensor_raw_available,
             )
             self._binary_dirty = False
         return self._binary_cache

@@ -533,16 +533,16 @@ class MotionRecorder:
             "move_l", {"pose": self._get_wrf_pose(), "duration": 1.0}
         )
 
-    def capture_current_pose(self, move_type: str = "cartesian") -> None:
+    def capture_current_pose(self, move_type: str = "cartesian", *, append: bool = False) -> None:
         """Capture current robot pose and insert as move command.
 
         Args:
             move_type: "cartesian" or "joints"
         """
-        self._insert_snippet(self.current_pose_snippet(move_type))
+        self._insert_snippet(self.current_pose_snippet(move_type), append=append)
         self._last_action_wall_time = time.time()
 
-    def _insert_snippet(self, snippet: str) -> None:
+    def _insert_snippet(self, snippet: str, *, append: bool = False) -> None:
         """Insert code below the recording session's insertion cursor (or the
         user's cursor line outside a session) and flash the inserted lines."""
         textarea = ui_state.active_textarea
@@ -559,11 +559,20 @@ class MotionRecorder:
         after = (
             self._insert_line if self._insert_line is not None else active_cursor_line()
         )
-        if self._insert_line:
+        if append:
+            after = 0  # A camera capture adds a point, regardless of editor selection.
+        elif self._insert_line:
             # The browser remaps the anchor across user edits; the tracked
             # int is the fallback until an echo arrives (or when a deletion
             # swallowed the anchor line).
             after = textarea.line_anchors.get(_RECORD_ANCHOR_ID, self._insert_line)
+        # Keep the new-program return last, including repeated camera captures
+        # and recording sessions whose cursor started at the end of the file.
+        for index, line in enumerate(val.split("\n")):
+            if line == "# Return to Ready Cartesian" and index > 0:
+                if append or after == 0 or after >= index:
+                    after = index
+                break
         new_value, first_line, count = insert_below_line(val, snippet, after)
         # Assigning value triggers the editor's on_change -> debounced simulation.
         textarea.value = new_value

@@ -88,6 +88,52 @@ class TransportManager:
         """Check if transport is connected."""
         return self.transport is not None and self.transport.is_connected()
 
+    def home_requires_reference(self) -> bool:
+        """Do not use a cached-home shortcut with active/unknown rest inputs."""
+        if isinstance(self.transport, MockSerialTransport):
+            return False
+        if isinstance(self.transport, OctopusBufferedTransport):
+            return self.transport.home_requires_reference()
+        return True
+
+    def fault_reason(self) -> str | None:
+        if isinstance(self.transport, OctopusBufferedTransport):
+            return self.transport.fault_reason()
+        return None
+
+    def boundary_stop_pending(self) -> bool:
+        return (isinstance(self.transport, OctopusBufferedTransport)
+                and self.transport.boundary_stop_pending())
+
+    def acknowledge_boundary_stop(self) -> bool:
+        return (isinstance(self.transport, OctopusBufferedTransport)
+                and self.transport.acknowledge_boundary_stop())
+
+    def home_sensor_snapshot(self) -> tuple[int, int, bool] | None:
+        """Read current switch telemetry without sending anything to firmware."""
+        if isinstance(self.transport, OctopusBufferedTransport):
+            return self.transport.home_sensor_snapshot()
+        return None
+
+    def clear_fault(self) -> bool:
+        if isinstance(self.transport, OctopusBufferedTransport):
+            try:
+                return self.transport.is_connected() and self.transport.clear_fault()
+            except Exception as exc:
+                logger.error("Fault recovery failed: %s", exc)
+                return False
+        return isinstance(self.transport, MockSerialTransport)
+
+    def reference_is_valid(self) -> bool:
+        if isinstance(self.transport, OctopusBufferedTransport):
+            return self.transport.reference_is_valid()
+        return isinstance(self.transport, MockSerialTransport)
+
+    def release_motors(self) -> bool:
+        if isinstance(self.transport, OctopusBufferedTransport):
+            return self.transport.release_motors()
+        return isinstance(self.transport, MockSerialTransport)
+
     def poll_serial(self) -> bool:
         """Poll serial for new data. Called each tick."""
         if not self.transport or not self.transport.is_connected():
@@ -274,6 +320,8 @@ class TransportManager:
 
     def priority_stop(self) -> bool:
         """Use the transport's out-of-band stop when it provides one."""
+        if isinstance(self.transport, MockSerialTransport):
+            return True
         if not self.transport or not self.transport.is_connected():
             return False
         stop = getattr(self.transport, "priority_stop", None)

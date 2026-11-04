@@ -53,6 +53,7 @@ class SegmentPlayer:
 
     __slots__ = (
         "_planner",
+        "_cancelled_through_index",
         "_active",
         "_step",
         "_buffer",
@@ -73,6 +74,8 @@ class SegmentPlayer:
         self._settling: bool = False
         self._settle_ticks: int = 0
         self._last_shapes_version: int = 0
+        # Index zero is the first valid command, not a cancelled sentinel.
+        self._cancelled_through_index = -1
 
     @property
     def active(self) -> bool:
@@ -88,6 +91,9 @@ class SegmentPlayer:
         # Drain planner's output queue into local buffer (non-blocking)
         seg = self._planner.poll_segment()
         while seg is not None:
+            if seg.command_index <= self._cancelled_through_index:
+                seg = self._planner.poll_segment()
+                continue
             self._buffer.append(seg)
             state.queued_segments += 1
             if isinstance(seg, TrajectorySegment):
@@ -122,6 +128,7 @@ class SegmentPlayer:
             # --- Trajectory segment: index into waypoints ---
             if isinstance(active, TrajectorySegment):
                 if self._step < len(active.trajectory_steps):
+                    state.Speed_out.fill(0)
                     state.Position_out[:] = active.trajectory_steps[self._step]
                     state.Command_out = CommandCode.MOVE
                     self._step += 1
@@ -133,15 +140,32 @@ class SegmentPlayer:
                     self._settling = True
                     self._settle_ticks = 0
                 self._settle_ticks += 1
-                if (
-                    arrays_equal_n(state.Position_in[:6], target[:6])
-                    or self._settle_ticks > SETTLE_MAX_TICKS
-                ):
+                if arrays_equal_n(state.Position_in[:6], target[:6]):
                     self._settling = False
                     self._complete_segment(active, state)
                     continue
+                if self._settle_ticks > SETTLE_MAX_TICKS:
+                    detail = (
+                        "Controller did not reach the trajectory endpoint before timeout; "
+                        f"target_steps={target[:6].tolist()} "
+                        f"feedback_steps={state.Position_in[:6].tolist()} "
+                        f"remaining_steps={(target[:6] - state.Position_in[:6]).tolist()}"
+                    )
+                    logger.error("%s", detail)
+                    self._settling = False
+                    state.enabled = False
+                    state.disabled_reason = "Trajectory endpoint timeout; inspect robot and reset"
+                    state.Command_out = CommandCode.DISABLE
+                    self._on_failure(active, make_error(
+                        ErrorCode.MOTN_TICK_FAILED, active.command_index,
+                        detail=detail,
+                    ), state)
+                    return False
                 # Keep commanding the target so firmware continues tracking
                 state.Position_out[:] = target
+                # Firmware follows timed samples directly. Never inject a second
+                # acceleration at the endpoint; repeated samples have zero rate.
+                state.Speed_out.fill(0)
                 state.Command_out = CommandCode.MOVE
                 return True
 
@@ -322,6 +346,10 @@ class SegmentPlayer:
 
     def cancel(self, state: ControllerState) -> None:
         """Clear buffer, drain stale segments, and stop playback."""
+        # CancelAll crosses a process boundary. Results that were being
+        # calculated can arrive after this drain, even after a fast Reset.
+        self._cancelled_through_index = max(self._cancelled_through_index,
+                                            state.next_command_index - 1)
         self._active = None
         self._step = 0
         self._inline_cmd = None

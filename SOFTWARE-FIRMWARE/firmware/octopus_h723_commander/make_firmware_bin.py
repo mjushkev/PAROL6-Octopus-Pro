@@ -1,4 +1,4 @@
-"""Create the Octopus SD-card binary without invoking a blocked objcopy EXE."""
+"""Validate and package the binary produced by the normal PlatformIO build."""
 
 from __future__ import annotations
 
@@ -50,19 +50,32 @@ def elf_to_binary(elf_path: Path) -> bytes:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--elf", type=Path, required=True)
+    parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--manifest", type=Path, required=True)
     args = parser.parse_args()
-    binary = elf_to_binary(args.elf.resolve())
+    expected = elf_to_binary(args.elf.resolve())
+    binary = args.binary.resolve().read_bytes()
+    # GNU objcopy fills inter-segment gaps with zero; the ELF validation view
+    # above uses erased flash bytes. Compare actual load segments below.
+    if len(binary) != len(expected):
+        raise RuntimeError("PlatformIO binary length does not match ELF")
+    with args.elf.resolve().open("rb") as source:
+        for segment in ELFFile(source).iter_segments():
+            address = int(segment["p_paddr"])
+            if segment["p_type"] == "PT_LOAD" and ORIGIN <= address < LIMIT:
+                data = segment.data()
+                if binary[address - ORIGIN:address - ORIGIN + len(data)] != data:
+                    raise RuntimeError("PlatformIO binary load segment differs from ELF")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_bytes(binary)
     digest = hashlib.sha256(binary).hexdigest()
     manifest = {
         "schema": "parol6.firmware-release.v1",
-        "firmware": "1.0.0-commander-rc7",
+        "firmware": "1.0.0-commander-rc23",
         "board": "BTT_OCTOPUS_PRO_V1_1_H723ZE",
         "application_origin": "0x08020000",
-        "owner_profile_crc32c": "0x9B9E50DA",
+        "owner_profile_crc32c": "0x9B106D49",
         "size_bytes": len(binary),
         "sha256": digest,
         "sd_filename": "firmware.bin",

@@ -53,6 +53,7 @@ class SolveIKResult:
 _cached_robot_id: int = -1
 _cached_qlim: NDArray[np.float64] | None = None
 _cached_solver: _IKSolver | None = None
+_cached_stream_solver: _IKSolver | None = None
 _cached_buffered_min: NDArray[np.float64] | None = None
 _cached_buffered_max: NDArray[np.float64] | None = None
 _cached_qlim_min: NDArray[np.float64] | None = None
@@ -62,13 +63,14 @@ _cached_result: SolveIKResult | None = None
 
 @atexit.register
 def _cleanup_ik_cache() -> None:
-    global _cached_solver
+    global _cached_solver, _cached_stream_solver
     _cached_solver = None
+    _cached_stream_solver = None
 
 
 def _ensure_cache(robot: Robot) -> None:
     """Rebuild cache if robot instance changed."""
-    global _cached_robot_id, _cached_qlim, _cached_solver
+    global _cached_robot_id, _cached_qlim, _cached_solver, _cached_stream_solver
     global _cached_buffered_min, _cached_buffered_max, _cached_result
     global _cached_qlim_min, _cached_qlim_max
 
@@ -90,6 +92,12 @@ def _ensure_cache(robot: Robot) -> None:
         max_restarts=10,
     )
     _cached_buffered_min = qlim[0, :] + IK_SAFETY_MARGINS_RAD[:, 0]
+    # Live motion cannot afford random-restart searches in its 100 Hz loop.
+    # Conservatively reject a local solve failure; do not jump IK branches.
+    _cached_stream_solver = _IKSolver(
+        robot, damping=_Damping.Sugihara, tol=1e-12, lm_lambda=0.0,
+        max_iter=6, max_restarts=0,
+    )
     _cached_buffered_max = qlim[1, :] - IK_SAFETY_MARGINS_RAD[:, 1]
     _cached_result = SolveIKResult(
         q=np.zeros(qlim.shape[1], dtype=np.float64),
@@ -115,11 +123,16 @@ def _ik_safety_check(
     recovery_idx = -1
     safety_idx = -1
     for i in range(q.shape[0]):
+        if not np.isfinite(q[i]) or not np.isfinite(cq[i]):
+            return False, False, i
         in_danger = cq[i] < buffered_min[i] or cq[i] > buffered_max[i]
         if in_danger:
-            d_old = min(abs(cq[i] - qlim_min[i]), abs(cq[i] - qlim_max[i]))
-            d_new = min(abs(q[i] - qlim_min[i]), abs(q[i] - qlim_max[i]))
-            if d_new < d_old and recovery_idx < 0:
+            # Allow holding or moving inward, never outward or jumping into
+            # the opposite margin. Distance to the nearest hard stop alone
+            # cannot distinguish those cases.
+            allowed_min = min(cq[i], buffered_min[i])
+            allowed_max = max(cq[i], buffered_max[i])
+            if (q[i] < allowed_min or q[i] > allowed_max) and recovery_idx < 0:
                 recovery_idx = i
         else:
             if (q[i] < buffered_min[i] or q[i] > buffered_max[i]) and safety_idx < 0:
@@ -136,13 +149,14 @@ def solve_ik(
     target_pose: NDArray[np.float64],
     current_q: NDArray[np.float64],
     quiet_logging: bool = False,
+    *, streaming: bool = False,
 ) -> SolveIKResult:
     """
     IK solver with per-joint safety margins.
 
     Per-joint safety margins (IK_SAFETY_MARGINS_RAD) are always enforced.
-    Joints like J3 (elbow) have larger margins because backwards bend creates
-    trap configurations that are hard to recover from.
+    Margins use owner joint coordinates; J3's positive Cartesian ceiling is
+    90 degrees, independently of its slightly larger calibrated hard limit.
 
     Returns shared result -- copy result.q if storing across calls.
 
@@ -173,7 +187,8 @@ def solve_ik(
     assert _cached_buffered_max is not None
     assert _cached_qlim_min is not None
     assert _cached_qlim_max is not None
-    solver = _cached_solver
+    solver = _cached_stream_solver if streaming else _cached_solver
+    assert solver is not None
     result = _cached_result
 
     solver.solve(target_pose, q0=current_q)
@@ -271,8 +286,8 @@ def _check_limits_core(
     for i in range(n):
         t_viol = t_below_out[i] or t_above_out[i]
         if allow_recovery:
-            rec_ok = (above_out[i] and t_arr[i] <= q_arr[i]) or (
-                below_out[i] and t_arr[i] >= q_arr[i]
+            rec_ok = (above_out[i] and mn[i] <= t_arr[i] <= q_arr[i]) or (
+                below_out[i] and q_arr[i] <= t_arr[i] <= mx[i]
             )
         else:
             rec_ok = False
@@ -309,6 +324,17 @@ def check_limits(
         if has_target
         else _cl_dummy_target
     )
+
+    # The compiled core writes into six-element buffers; validate before entry.
+    # NaN comparisons are false and otherwise silently pass range checks.
+    if (
+        q_arr.shape != (6,) or t_arr.shape != (6,)
+        or not np.all(np.isfinite(q_arr))
+        or (has_target and not np.all(np.isfinite(t_arr)))
+    ):
+        if log:
+            logger.warning("LIMIT VIOLATION: expected six finite joint angles")
+        return False
 
     all_ok = _check_limits_core(
         q_arr,

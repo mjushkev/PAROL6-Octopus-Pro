@@ -5,7 +5,9 @@ from dataclasses import replace
 import numpy as np
 
 from parol6.hardware_profile import PROFILE
-from parol6.protocol.octopus_buffered import ControllerState, Fault, Setpoint, crc32c
+from parol6.protocol.octopus_buffered import (
+    ControllerState, Fault, HomeFaultContext, Setpoint, Status, crc32c,
+)
 from parol6.protocol.octopus_simulator import BufferedControllerSimulator
 from parol6.protocol.wire import CommandCode
 from parol6.server.transports.octopus_buffered_transport import OctopusBufferedTransport
@@ -55,7 +57,30 @@ def test_transport_refuses_wrong_profile_firmware(monkeypatch) -> None:
     assert not transport.is_connected()
 
 
-def test_transport_clears_latched_fault_before_reporting_connected(monkeypatch) -> None:
+def test_transport_refuses_firmware_without_active_switch_direction_guard(monkeypatch):
+    from parol6.protocol.octopus_buffered import Capability
+
+    simulator = BufferedControllerSimulator(profile_crc32c=crc32c(PROFILE.path.read_bytes()))
+    simulator.capabilities &= ~Capability.ACTIVE_HOME_DIRECTION_GUARD
+    install_fake(monkeypatch, simulator)
+    transport = OctopusBufferedTransport(port="FAKE")
+    assert not transport.connect()
+    assert not transport.is_connected()
+
+
+def test_transport_accepts_rc17_without_home_failure_diagnostics(monkeypatch):
+    from parol6.protocol.octopus_buffered import Capability
+
+    simulator = BufferedControllerSimulator(profile_crc32c=crc32c(PROFILE.path.read_bytes()))
+    simulator.capabilities &= ~Capability.HOME_FAILURE_DIAGNOSTICS
+    install_fake(monkeypatch, simulator)
+    transport = OctopusBufferedTransport(port="FAKE")
+    assert transport.connect()
+    assert transport.is_connected()
+    transport.disconnect()
+
+
+def test_transport_preserves_latched_fault_when_reconnecting(monkeypatch) -> None:
     profile_crc = crc32c(PROFILE.path.read_bytes())
     simulator = BufferedControllerSimulator(profile_crc32c=profile_crc)
     simulator.faults = Fault.WATCHDOG
@@ -66,9 +91,50 @@ def test_transport_clears_latched_fault_before_reporting_connected(monkeypatch) 
 
     assert transport.connect()
     assert transport.is_connected()
-    assert simulator.faults is Fault.NONE
+    assert simulator.faults is Fault.WATCHDOG
     assert simulator.status().queue_depth == 0
-    assert simulator.status().state is ControllerState.IDLE
+    assert simulator.status().state is ControllerState.FAULT
+    assert transport.fault_reason()
+
+
+def test_home_fault_reason_reports_joint_phase_and_switch_inputs() -> None:
+    transport = OctopusBufferedTransport(port="FAKE")
+    context = HomeFaultContext(joint=2, phase=1, stage=1, reason=2)
+    active_low_j2_levels = 0xBF
+    status = Status(
+        4, 0, 512, ControllerState.FAULT | ControllerState.MOTORS_ENABLED,
+        Fault.LIMIT, (0, 0, 0, 0, 0, 0), (0, 0, 0, 0, 0, 0),
+        active_low_j2_levels | (active_low_j2_levels << 8), context.encode(),
+    )
+
+    transport._publish_status(status)
+
+    detail = transport.fault_reason()
+    assert detail is not None
+    assert "Home failed on J2 during initial backoff" in detail
+    assert "active switch did not release" in detail
+    assert "switch raw=active, debounced=active" in detail
+    assert "stable input levels=0xBF" in detail
+    assert "before Reset/Home" in detail
+
+
+def test_home_fault_reason_identifies_j2_owner_profile_mismatch() -> None:
+    transport = OctopusBufferedTransport(port="FAKE")
+    context = HomeFaultContext(joint=2, phase=0, stage=1, reason=11)
+    active_low_j2_levels = 0xBF
+    status = Status(
+        4, 0, 512, ControllerState.FAULT, Fault.LIMIT,
+        (0, 0, 0, 0, 0, 0), (0, 0, 0, 0, 0, 0),
+        active_low_j2_levels | (active_low_j2_levels << 8), context.encode(),
+    )
+
+    transport._publish_status(status)
+
+    detail = transport.fault_reason()
+    assert detail is not None
+    assert "Home failed on J2 during preflight" in detail
+    assert "stored J2 switch direction or polarity" in detail
+    assert "switch raw=active, debounced=active" in detail
 
 
 def test_transport_handshake_batches_motion_and_priority_stops(monkeypatch) -> None:
@@ -77,6 +143,8 @@ def test_transport_handshake_batches_motion_and_priority_stops(monkeypatch) -> N
     install_fake(monkeypatch, simulator)
     transport = OctopusBufferedTransport(port="FAKE")
     assert transport.connect()
+    simulator.state |= ControllerState.HOMED
+    transport._publish_status(simulator.status())
 
     affected = np.ones(8, dtype=np.uint8)
     io = np.zeros(8, dtype=np.uint8)
@@ -100,7 +168,7 @@ def test_transport_handshake_batches_motion_and_priority_stops(monkeypatch) -> N
     assert simulator.status().state & ControllerState.MOTORS_ENABLED
     assert transport.priority_stop()
     assert simulator.status().queue_depth == 0
-    assert simulator.status().state is ControllerState.STOPPED
+    assert simulator.status().state == ControllerState.STOPPED | ControllerState.MOTORS_ENABLED | ControllerState.HOMED
 
 
 def test_running_stream_refills_before_queue_can_underrun(monkeypatch) -> None:
@@ -109,6 +177,8 @@ def test_running_stream_refills_before_queue_can_underrun(monkeypatch) -> None:
     install_fake(monkeypatch, simulator)
     transport = OctopusBufferedTransport(port="FAKE")
     assert transport.connect()
+    simulator.state |= ControllerState.HOMED
+    transport._publish_status(simulator.status())
 
     affected = np.ones(8, dtype=np.uint8)
     io = np.zeros(8, dtype=np.uint8)
@@ -139,7 +209,7 @@ def test_running_stream_refills_before_queue_can_underrun(monkeypatch) -> None:
             0,
             gripper,
         )
-    assert simulator.status().queue_depth == 8
+    assert simulator.status().queue_depth == transport.BATCH_POINTS - transport.REFILL_POINTS
     assert transport.write_frame(
         np.full(6, 30, dtype=np.int32),
         np.full(6, 100, dtype=np.int32),
@@ -182,6 +252,31 @@ def test_joint_sensor_bits_never_alias_the_physical_estop() -> None:
         # every joint home input. With the owner's main-power E-stop, losing
         # power is represented by loss of the controller connection.
         assert transport._latest_payload[37] == 0x08
+
+
+def test_home_sensor_snapshot_is_read_only_and_reports_raw_support(monkeypatch) -> None:
+    from parol6.protocol.octopus_buffered import Capability
+
+    simulator = BufferedControllerSimulator(
+        profile_crc32c=crc32c(PROFILE.path.read_bytes())
+    )
+    # Exercise the optional RC18 raw telemetry path separately from the RC17
+    # compatibility handshake tested above.
+    simulator.capabilities |= Capability.HOME_FAILURE_DIAGNOSTICS
+    install_fake(monkeypatch, simulator)
+    transport = OctopusBufferedTransport(port="FAKE")
+    assert transport.connect()
+
+    # J2 is bit 6 in each MSB-first input byte. The snapshot must expose the
+    # telemetry already received on the controller-owned serial connection.
+    transport._publish_status(replace(simulator.status(), sensor_bits=0x4040))
+    assert transport.home_sensor_snapshot() == (0x40, 0x40, True)
+
+    # If raw support is absent, preserve the debounced state without
+    # presenting a fabricated raw value as real data.
+    transport._capabilities &= ~Capability.HOME_FAILURE_DIAGNOSTICS
+    transport._publish_status(replace(simulator.status(), sensor_bits=0x4040))
+    assert transport.home_sensor_snapshot() == (0, 0x40, False)
 
 
 def test_timing_quantization_never_exceeds_firmware_speed_limits() -> None:

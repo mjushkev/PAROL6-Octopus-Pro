@@ -12,6 +12,10 @@ Key components:
 
 from importlib.metadata import version as _pkg_version
 
+from ._runtime_cache import configure_numba_cache as _configure_numba_cache
+
+_configure_numba_cache()
+
 from . import PAROL6_ROBOT
 
 __version__: str = _pkg_version("parol6")

@@ -13,6 +13,7 @@ from waldoctl import EnvelopeMode, Panel, RobotClient, iter_plugin_panels
 
 from waldo_commander.components.simulation_engine import simulation
 from waldo_commander.constants import RESERVED_TAB_IDS
+from waldo_commander.services.urdf_scene.config import MODEL_SILVER_COLOR
 from waldo_commander.services.camera_service import (
     camera_service,
     enumerate_video_devices,
@@ -20,6 +21,7 @@ from waldo_commander.services.camera_service import (
 from waldo_commander.state import automation_state, simulation_state, ui_state
 
 logger = logging.getLogger(__name__)
+MODEL_COLORS = {MODEL_SILVER_COLOR: "Gray", "#202020": "Black", "#facc15": "Yellow"}
 
 
 def get_available_serial_ports() -> list[str]:
@@ -98,6 +100,7 @@ class SettingsContent:
         if self._cam_refresh_timer is not None:
             self._cam_refresh_timer.cancel()
         if self._appearance_scene is not None:
+            self._appearance_scene.preview_component(None)
             self._appearance_scene.set_component_select_callback(None)
 
     def _build_model_appearance(self) -> None:
@@ -135,7 +138,7 @@ class SettingsContent:
             selector.value = key
             selector.update()
             if color_input is not None:
-                color_input.value = color
+                color_input.value = color if color in MODEL_COLORS and not mixed else None
                 color_input.update()
             if opacity_slider is not None:
                 opacity_slider.value = round(opacity * 100)
@@ -147,10 +150,22 @@ class SettingsContent:
             state["syncing"] = False
 
         def _select(e) -> None:
+            _clear_preview()
             _sync(str(e.value))
 
+        def _preview(e) -> None:
+            scene = self._appearance_scene
+            options = list(widgets["selector"].options)
+            index = e.args
+            if scene is not None and isinstance(index, int) and 0 <= index < len(options):
+                scene.preview_component(options[index])
+
+        def _clear_preview() -> None:
+            if self._appearance_scene is not None:
+                self._appearance_scene.preview_component(None)
+
         def _set_color(e) -> None:
-            if state["syncing"] or not e.value:
+            if state["syncing"] or e.value not in MODEL_COLORS:
                 return
             scene = self._appearance_scene
             if scene is None:
@@ -207,8 +222,8 @@ class SettingsContent:
 
         with ui.expansion("Model Appearance", icon="palette").classes(
             "w-full model-appearance"
-        ).props("dense header-class=px-0"):
-            ui.label("Click a part on the 3D robot, or choose it below.").classes(
+        ).props("dense header-class=px-0").on("hide", _clear_preview):
+            ui.label("Hover a part in the list to highlight it, or click the 3D robot.").classes(
                 "text-xs text-gray-400"
             )
             widgets["selector"] = ui.select(
@@ -216,15 +231,26 @@ class SettingsContent:
                 value="robot",
                 on_change=_select,
             ).classes("w-full").props("dense options-dense")
+            widgets["selector"].add_slot("option", '''
+                <q-item v-bind="props.itemProps"
+                    @mouseenter="$root.$refs['rSELECTOR_ID'].$emit('preview-part', props.opt.value)"
+                    @mouseleave="$root.$refs['rSELECTOR_ID'].$emit('preview-clear')"
+                    @focus="$root.$refs['rSELECTOR_ID'].$emit('preview-part', props.opt.value)">
+                    <q-item-section><q-item-label>{{ props.opt.label }}</q-item-label></q-item-section>
+                </q-item>
+            '''.replace('SELECTOR_ID', str(widgets["selector"].id)))
+            widgets["selector"].on("preview-part", _preview)
+            widgets["selector"].on("preview-clear", _clear_preview)
+            widgets["selector"].on("popup-hide", _clear_preview)
             widgets["mixed"] = ui.label("").classes(
                 "text-xs text-amber-400 min-h-[16px]"
             )
             with ui.row().classes("w-full items-center gap-3 no-wrap"):
-                widgets["color"] = ui.color_input(
-                    "Color",
-                    value="#c77d28",
+                widgets["color"] = ui.select(
+                    MODEL_COLORS,
+                    label="Color",
+                    value=None,
                     on_change=_set_color,
-                    preview=True,
                 ).classes("w-36").props("dense")
                 ui.label("Opacity").classes("text-xs whitespace-nowrap")
                 widgets["opacity"] = ui.slider(
@@ -250,6 +276,7 @@ class SettingsContent:
     def bind_appearance_scene(self, scene) -> None:
         """Attach appearance widgets after this browser client's scene is ready."""
         if self._appearance_scene is not None and self._appearance_scene is not scene:
+            self._appearance_scene.preview_component(None)
             self._appearance_scene.set_component_select_callback(None)
         self._appearance_scene = scene
         selector = self._appearance_widgets.get("selector")

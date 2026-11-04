@@ -38,7 +38,7 @@ class ProgramTests(unittest.TestCase):
             )
         with self.assertRaisesRegex(ValueError, "speed_percent_exceeds"):
             planner.plan(
-                MotionProgram("Fast", (ProgramWaypoint("Too fast", (0, 0, 0, 0, -130, 0), 11),)),
+                MotionProgram("Fast", (ProgramWaypoint("Too fast", (0, 0, 0, 0, -130, 0), planner.calibration.initial_speed_cap_percent + 1),)),
                 (0, 0, 0, 0, -130, 0),
             )
         with self.assertRaisesRegex(ProgramError, "dwell_out_of_range"):

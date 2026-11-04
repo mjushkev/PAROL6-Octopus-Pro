@@ -1,0 +1,226 @@
+# PAROL6 streamlined finalization plan
+
+Updated 2026-09-14 at the owner's request. The goal is a dependable personal
+robot and programming workflow, not a certified machine or a general-purpose
+collision-safe installation.
+
+## Accepted scope
+
+- Collision checking is intentionally out of scope. The Windows hardware
+  launcher continues to run without it.
+- Programs are hand-created and reviewed by the owner for clearance before use.
+- The work area stays clear and the physical E-stop stays accessible.
+- Software limits cannot detect people, unmodeled objects, missed motor steps,
+  belt slip, or errors in a hand-authored path.
+- The selected joint ceiling is 45 deg/s and 120 deg/s2. High-load shoulder
+  moves use a lower per-move acceleration.
+
+Calling the project complete means the functions below pass on this robot. It
+does not mean collision checking was validated or that the machine is certified.
+
+## Showcase full-speed fault follow-up — 2026-09-20
+
+The reported second-move `FAULT_LATCHED (detail=128)` was a host/firmware
+motion-envelope mismatch. The owner profile and host planner requested 45 deg/s
+for all joints, while the firmware still capped J1/J2 Servo42C pulse rates at
+the older 36 deg/s values. RC21 synchronizes those caps to 5,130 and 16,020
+pulses/s. The four-move Showcase Final path replays cleanly in the isolated
+planner at `speed=1`, `accel=1`; focused firmware tests passed 10 cases with one
+native-compiler skip. RC21 was copied to `D:\firmware.bin` and read back with
+SHA256 `8f0e7c34928113588d82fac2cc0e0eb0a131f26fab35d8d252d0c459fed1ed0f`;
+the existing `FIRMWARE.CUR` was preserved unchanged. This is SD-card staging
+only: the controller has not been flashed and no hardware motion was performed.
+
+## Short acceptance plan
+
+RC23 follow-up (2026-11-04): owner requested 12 deg/s homing travel and twice
+the Ready speed cap (0.25 -> 0.50). Precision latch/clear speeds and acceleration
+caps are unchanged. All 11 native firmware checks plus the Ready endpoint/
+reentry regression passed. Build and ELF verification passed; the 64,460-byte
+RC23 image was copied to D:/firmware.bin and read back with SHA256
+`70070465764447ffdd93324d7bd4f0c0e6e460be10943ff684e2446cb9928252`.
+Existing FIRMWARE.CUR was preserved. Host startup returned HTTP 200 without
+Reset/Home. COM4 was absent; controller installation and supervised physical
+Home/Ready verification remain pending.
+
+RC22 follow-up (2026-10-24): expected switch contact near a calibrated boundary
+now retains position and torque while cancelling queued motion; both joint and
+Cartesian jogs can retreat with the same home reference. Program interruption
+reports a distinct movement-limit error. Faults outside this expected boundary
+case remain reference-invalidating. Matching RC22 host and firmware are required.
+The image is built at `dist/commander-1.0.0-rc22/firmware.bin` (64,460 bytes,
+SHA256 `ed3426854c45d4351ff95d4e8260bfbd99c648acea5f6270a70a290c30aa0fc0`).
+SD staging and supervised physical limit/retreat verification remain pending.
+115 focused offline checks pass, including native firmware and actual IK jogs.
+
+### 1. Basic robot operation — about 20 minutes
+
+- [x] Restart the controller and Commander; verify RC17/profile `9B106D49`.
+- [ ] Press Home once and confirm it starts, completes, and reports homed.
+- [x] Press Ready once and confirm it reaches `[0, 30, 30, 53, -170, 30]`.
+- [x] Briefly jog every joint in both directions, away from its limits first.
+- [x] Verify Hold to jog stops cleanly on release and Step moves once per press.
+- [x] Owner reports all configured joint limits were tested and are valid.
+
+Pass: no second button press, position-unknown fault, unexpected direction,
+jitter, limit lockout, or unexplained log error.
+
+### 2. Programming workflow — about 25 minutes
+
+- [x] Capture three reachable poses with the camera button and save the program.
+- [x] Use joint moves between the poses; verify preview and visible toolpath.
+- [x] Run once at `speed=0.20`, `accel=0.20` with the area clear.
+- [x] Add the Ready pose as the final move and run again.
+- [x] Test one Cartesian line only where the complete straight path is visibly clear.
+- [x] Run the owner's representative showcase at its intended settings. Reduce
+      acceleration for extended/high-load shoulder moves.
+
+Pass: preview completes, execution matches the recorded order, waits are normal,
+the final Ready move completes, and failures leave an understandable state.
+
+### 3. Essential recovery checks — about 15 minutes
+
+- [x] Owner reports software Stop ends motion and cancelled commands do not replay.
+- [x] Owner reports the physical E-stop works and recovery behaves as expected.
+- [x] Disconnect USB while idle; the owner confirmed position becomes unknown.
+- [ ] Reconnect USB and confirm one Home press restores the reference.
+
+Pass: no queued motion resumes, stopped motion stays stopped, and reference state
+is never shown as valid after a disconnect or E-stop recovery until Home completes.
+
+### 4. Freeze and hand off — about 15 minutes
+
+- [ ] Save the final host source, calibrated profile, RC17 firmware image and hashes.
+- [ ] Record Servo42C settings and TMC2209 current settings actually installed.
+- [ ] Record the highest tested payload, shoulder acceleration used, and a practical
+      duty-cycle/temperature observation.
+- [ ] Run the focused automated regression suite and retain its results.
+- [ ] Write a one-page startup, Home, program, Stop and shutdown guide.
+
+Pass: the saved package reproduces the tested setup and has a known rollback.
+
+## Completion rule
+
+Complete the project when all four sections pass without an unexplained fault.
+Any failed item is fixed and that section is repeated; the entire earlier audit
+does not need to be repeated. Collision checking remains explicitly unimplemented.
+
+Current evidence: one Home started at 16:01:11 and completed at 16:01:56 after
+the first-command fix. During the 2026-09-14 live session, the controller
+reconnected on COM4 with RC17/profile CRC `9B106D49`; one Commander Home click
+completed, one Reset-to-default click reached the exact Ready pose, and all six
+joints moved in both directions under short low-rate pulses. Step mode moved
+J1 once by 1 degree and reversed; a brief Hold-to-jog press moved J1 about
+0.53 degree and stayed stopped for two seconds after release. The controller
+finished homed at Ready with zero speed, an empty queue, and no active error.
+The host/controller restart is verified. The owner subsequently confirmed that
+all configured joint limits were tested and are valid, the programming workflow
+works perfectly, and all stop checks work.
+
+Latest Home incident (2026-09-14): the owner reported J2 was resting on its
+home switch when Home was pressed; the shoulder appeared to drive toward the
+switch, buzz, and then fail. The switch input indicator was not visible, so the
+input level and failing phase are unknown. This supersedes the earlier RC17
+single-press Home pass for acceptance purposes. RC18 adds a J2 stored-profile
+interlock and detailed switch/failure telemetry, but is not installed or
+physically validated. Keep J2 supported and motor power off until the switch
+input and matching candidate are checked; repeat the Home acceptance item with
+supervision before treating the reference or project as ready. The offline
+64,268-byte RC18 candidate is at `dist/commander-1.0.0-rc18/firmware.bin`,
+SHA256 `3f51bb3e74f49753d0cfa37426ac9d694dde81fe9809d0f830ae9723ffef0547`;
+PlatformIO/ELF verification, 8 firmware source checks and 41 focused offline
+host/protocol tests passed. The native C++ behavior harness was skipped because
+no native compiler is installed. No SD write, flash or host restart occurred.
+
+## Live session — 2026-09-14, COM4 reconnected
+
+- Host and Commander are running in hardware mode with the RC17 profile CRC
+  verified. A single UI Home request completed and the Ready control reached
+  `[0, 30, 30, 53, -170, 30]`.
+- Bidirectional jog checks passed on J1-J6. Pulses were kept short and slow;
+  every joint stopped, retained its home reference, and returned near its
+  starting position. Hold-to-jog release remained stationary for two seconds.
+- Joint-limit travel was not attempted during this initial session. The owner
+  later reported testing all configured limits and confirming they are valid.
+- The owner later reported successful program capture/run and stop checks, and
+  confirmed that unplugging USB makes position unknown. Reconnecting USB and
+  restoring the reference with one Home press remain open, along with
+  release-package measurements.
+- Corrected the Ready tooltip to read the pose from the owner profile, replaced
+  the stale hardware banner, and made Home error notifications dismissible and
+  time-limited. The tooltip and banner changes are active after the hardware-off
+  restart recorded below.
+- `py_compile` and `git diff --check` passed. The focused Commander pytest run
+  could not start its simulator controller (`Controller failed to become ready`),
+  so its 18 test cases did not reach their assertions. The earlier offline API
+  regression run passed 38 tests.
+
+## Hardware-off restart verification — 2026-09-14
+
+After the owner confirmed the arm was supported and motor power was removed,
+the old Commander/controller services were stopped and restarted in Hardware
+mode on COM4 with attach-only startup. The controller verified RC17/P6B1,
+queue size 512, watchdog 250 ms, and profile CRC `9B106D49`. Commander logged
+that it attached without startup Reset; no Home or motion command was issued.
+The browser showed the updated owner-profile banner, and the saved
+`programs/.runtime/untitled.py` remained present (1203 bytes). Motor power stayed
+off during that restart, so it confirms a clean software restart only. The
+owner's later programming, limit, and stop confirmations are tracked above.
+The owner confirmed that USB loss makes position unknown; reconnect and
+one-press Home recovery, plus release checks, remain open.
+
+## Live reconnect follow-up — 2026-09-14
+
+The owner confirmed the USB cable had been unplugged during the earlier COM4
+absence. After reconnecting it, Windows enumerated COM4 (VID 0483, PID 5740).
+The old controller process rejected P6B1 with missing capability bit 2048
+(`home_failure_diagnostics`); restarting the UI and controller together loaded
+the current host protocol, and the board then passed the capability/profile
+handshake (queue 512, watchdog 250 ms, profile CRC `9B106D49`). This verifies
+protocol compatibility, not the installed firmware binary identity or the J2
+physical Home behavior. The controller still reports Position Unknown. No
+Reset, Home, motion or firmware flash was issued, so the J2 Home acceptance
+item remains open.
+
+## J2 homing rollback — 2026-09-18
+
+The owner identified the J2 fault as a physical switch issue and requested the
+pre-RC18 homing behavior. Source now removes RC18's owner-profile direction/
+polarity preflight and J2 gravity-lift speed/acceleration override. The prior
+calibrated homing profile and active direction guard are restored; diagnostics,
+grouped stages and host capability requirements remain compatible. RC19 is a
+source candidate only: `main.cpp` compiled, but the PlatformIO archive step was
+blocked by Windows Device Guard (`arm-none-eabi-gcc-ar.exe`, Error 4551), so no
+complete binary rebuild, SD write, flash, Reset, Home or motion has been
+performed. Physical J2 switch inspection and supervised Home validation remain
+open.
+
+## RC17 rollback and SD staging — 2026-09-18
+
+The host capability requirement and firmware release metadata now target the
+verified RC17/P6B1 contract again. The I/O panel changes are retained: the
+panel still receives the read-only stable home/limit sensor byte, and raw
+telemetry is treated as optional for newer firmware. The verified RC17 image
+from `dist/commander-1.0.0-rc17/firmware.bin` is staged as `D:\firmware.bin`.
+It is 63,656 bytes with SHA256
+`4636923f2866e48af27657476a4b4336a0bcf26558e689e8ac172e2b01e869e8`.
+The existing `D:\FIRMWARE.CUR` remains untouched at 64,268 bytes. This records
+card preparation only; the MCU has not been flashed and no Reset, Home, or
+motion command was sent.
+
+The host was then restarted in Hardware mode on COM4 with attach-only and
+automatic homing disabled. Commander served HTTP 200 and attached without a
+startup Reset. At restart time Windows did not enumerate COM4, so the
+controller is retrying the serial connection and no live firmware handshake
+could be verified in this session.
+
+## Homing speed adjustment — 2026-09-20
+
+The source now applies a 20% homing-speed increase (`kHomeSpeedScale = 1.20`)
+without increasing homing acceleration. Normal moves and the existing homing
+guards/bounds are unchanged. PlatformIO and the ELF verifier passed for RC20.
+The 64,140-byte image was copied to `D:\firmware.bin` and read back with
+SHA256 `0284414485ed923ad3bc7d5ffe4bf3e44a870371c6210aeb84868168cb84d801`.
+The existing `FIRMWARE.CUR` was preserved at 63,656 bytes with SHA256
+`4636923f2866e48af27657476a4b4336a0bcf26558e689e8ac172e2b01e869e8`. This is
+card staging only; no MCU flash, Reset, Home, or motion was performed.

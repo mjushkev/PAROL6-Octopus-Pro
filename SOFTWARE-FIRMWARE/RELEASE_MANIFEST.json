@@ -1,9 +1,40 @@
 {
-  "status": "motion-rc-owner-functional-validation-complete",
+  "schema": "parol6.project-state.v2",
+  "as_of": "2026-11-04",
   "release_ready": false,
-  "protocol_version": "1.0",
-  "hardware_outputs_enabled": true,
-  "artifacts": [
+  "current_source": "1.0.0-commander-rc23",
+  "board": "BTT_OCTOPUS_PRO_V1_1_H723ZE",
+  "owner_profile_crc32c": "0x9B106D49",
+  "owner_profile_sha256": "6ad5b9741264758bfcf9ed849a8d12ab8f0461631a94343098c5138930df95c6",
+  "current_artifact": {
+    "path": "dist/commander-1.0.0-rc23/firmware.bin",
+    "size_bytes": 64460,
+    "sha256": "70070465764447ffdd93324d7bd4f0c0e6e460be10943ff684e2446cb9928252",
+    "tracked_in_git": false,
+    "build_verified": true,
+    "sd_readback_verified": true,
+    "installation_verified": false,
+    "physical_validation": "pending"
+  },
+  "current_host": {
+    "ui": "windows/waldo_commander",
+    "backend": "windows/parol6_api_octopus",
+    "launcher": "windows/Start-PAROL6-Commander.ps1",
+    "default_com_port": "COM4",
+    "required_capability": "BOUNDARY_STOP_RETENTION"
+  },
+  "known_limits": {
+    "joint_velocity_deg_s": 45,
+    "joint_acceleration_deg_s2": 120,
+    "home_travel_deg_s": 12,
+    "home_latch_deg_s": 2.52,
+    "ready_speed_cap": 0.5,
+    "ready_acceleration_cap": 0.25,
+    "collision_checking_available": false,
+    "host_encoder_feedback": false,
+    "j6_sensor_homing_enabled": false
+  },
+  "historical_artifacts": [
     {
       "name": "octopus_h723_identity_0.1.0",
       "path": "dist/octopus-h723-identity-0.1.0/firmware.bin",
@@ -56,9 +87,9 @@
       "owner_reported_hardware_result": "homing, calibrated joint motion, synchronized motion and J5 post-home standby working"
     }
   ],
-  "blockers": [
-    "J1 automatic homing remains unavailable until its sensor is repaired and verified",
-    "Formal loaded thermal, repeatability, and endurance evidence remains incomplete",
-    "Offline Windows installer has not been built"
+  "notes": [
+    "Historical artifact paths are local/recovery records, not bundled binaries.",
+    "Staging is not installation evidence. See docs/CURRENT_BUILD.md in repository root.",
+    "Historical release readiness gates are superseded by the owner scope in PROJECT_ACCEPTANCE.md."
   ]
 }

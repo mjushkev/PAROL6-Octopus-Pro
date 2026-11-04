@@ -57,7 +57,8 @@ class TrajectoryTests(unittest.TestCase):
             queue.append(point)
         queue.validate_commit(9)
         with self.assertRaisesRegex(TrajectoryError, "speed_percent_exceeds"):
-            planner.plan_pose((0, 0, 0, 0, 0, 0), target, speed_percent=11)
+            planner.plan_pose((0, 0, 0, 0, 0, 0), target,
+                              speed_percent=CALIBRATION.initial_speed_cap_percent + 1)
 
     def test_long_plan_respects_fixed_queue_capacity(self) -> None:
         planner = TrajectoryPlanner(CALIBRATION)

@@ -301,7 +301,11 @@ class IKSolver:
             residual = float(np.linalg.norm(self._error(result.x, target)))
             if best is None or residual < best[0]:
                 best = (residual, result, restart)
-            if residual <= self.tol:
+            # Use the same acceptance threshold as success below. Continuing
+            # random restarts after a valid seeded solution wastes control-loop
+            # time and may select a different joint branch for a tiny TCP jog.
+            if result.success and residual <= max(self.tol * 10.0, 1e-5):
+                best = (residual, result, restart)
                 break
         assert best is not None
         self._residual, result, self._restarts = best

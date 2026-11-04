@@ -65,10 +65,13 @@ from waldo_commander.services.urdf_scene import (
     UrdfSceneConfig,
     ToolPose,
     init_angle_buffers,
+    invalidate_angle_cache,
     update_urdf_angles,
 )
 from waldo_commander.mcp import start_mcp_server, stop_mcp_server
 from waldo_commander.services.urdf_scene.scene_handle import WcSceneHandle
+from waldo_commander.services.urdf_scene.scene_batch import batch_scene
+from waldo_commander.services.ui_performance import SceneUpdateThrottle
 from waldo_commander.services.action_log import action_log_service
 from waldo_commander.services.control_lease import (
     BROWSER,
@@ -210,6 +213,9 @@ async def initialize_urdf_scene() -> None:
         tool_pose_resolver=tool_pose_resolver,
         meshes_dir=mesh_dir,
         gizmo_scale=1.35,  # 1.0 = default STL scale
+        # J4 assembly rotation is included in the shared URDF/FK/IK mapping.
+        # A render-only offset here would separate the toolhead from its gizmo.
+        visual_joint_offsets_rad={},
         package_map={robot.backend_package: mesh_dir},
         material=material_color,
         background_color=bg_color,
@@ -258,9 +264,6 @@ async def initialize_urdf_scene() -> None:
         scene.line([0, 0, 0], [0, world_axes_size, 0]).material(
             SceneColors.AXIS_Y_HEX
         )  # Y
-        scene.line([0, 0, 0], [0, 0, world_axes_size]).material(
-            SceneColors.AXIS_Z_HEX
-        )  # Z
 
     ui_state.urdf_joint_names = list(ui_state.urdf_scene.get_joint_names())
 
@@ -469,7 +472,7 @@ async def check_ping() -> None:
         control_panel.refresh_control_indicator()
 
 
-def update_ui_from_status() -> None:
+def update_ui_from_status(*, update_scene: bool = True) -> None:
     """Update UI elements from robot_state (called from multicast consumer)"""
     # Editing sync handles position/angle updates in editing mode.
     skip_position_updates = waldoctl.commander.status.editing_mode
@@ -478,11 +481,17 @@ def update_ui_from_status() -> None:
         skip_position_updates or playback_coordination.sim_pose_override
     )
 
-    if not skip_scene_updates:
+    if skip_scene_updates:
+        invalidate_angle_cache()
+    elif update_scene:
         with global_phase_timer.phase("scene"):
-            update_urdf_angles(waldoctl.commander.status.joints.angles.deg)
-            if ui_state.urdf_scene:
-                ui_state.urdf_scene.update_from_robot_state()
+            scene = ui_state.urdf_scene
+            if scene is not None and scene.scene:
+                # Collapse the six joint transforms, TCP ball, tool animation,
+                # and any scene highlights into one browser-side update.
+                with batch_scene(scene.scene):
+                    update_urdf_angles(waldoctl.commander.status.joints.angles.deg)
+                    scene.update_from_robot_state()
 
     if not skip_position_updates:
         # robot_state.pose is already numpy float64; pass directly to numba.
@@ -664,7 +673,7 @@ def _build_left_panels(panels_wrap: ui.element) -> dict:
     with (
         ui.tab_panels(side_tabs, value=None)
         .props(
-            "vertical animated transition-prev=slide-right transition-next=slide-right"
+            "vertical animated transition-prev=wc-panel transition-next=wc-panel transition-duration=260"
         )
         .classes("left-panels-container top-panels-container z-30") as top_panels
     ):
@@ -674,6 +683,8 @@ def _build_left_panels(panels_wrap: ui.element) -> dict:
             top_panels.value = None
             panels_wrap.classes(remove="coupled")
             ui_state.program_panel_visible = False
+            if ui_state.io_page is not None:
+                ui_state.io_page.set_visible(False)
             ui.run_javascript("PanelResize.onTabChange('top', '')")
 
         with ui.tab_panel("program").classes(
@@ -684,7 +695,9 @@ def _build_left_panels(panels_wrap: ui.element) -> dict:
             ui.element("div").classes("resize-handle-bottom")
             ui.element("div").classes("resize-handle-corner")
 
-        with ui.tab_panel("io").classes("gap-2 overlay-card overflow-hidden"):
+        with ui.tab_panel("io").classes(
+            "gap-2 overlay-card io-panel resizable-panel"
+        ):
             with ui.row().classes("w-full"):
                 ui.label("I/O").classes("text-lg font-medium")
                 ui.space()
@@ -693,6 +706,9 @@ def _build_left_panels(panels_wrap: ui.element) -> dict:
                 )
             ui_state.io_page = IoPage(client)
             ui_state.io_page.build()
+            ui.element("div").classes("resize-handle-right")
+            ui.element("div").classes("resize-handle-bottom")
+            ui.element("div").classes("resize-handle-corner")
 
         with ui.tab_panel("gripper").classes(
             "gap-2 overlay-card gripper-panel overflow-hidden"
@@ -760,6 +776,8 @@ def _build_left_panels(panels_wrap: ui.element) -> dict:
         def update_top_layout(e=None):
             new_tab = e.args if e and e.args else side_tabs.value or ""
             ui_state.program_panel_visible = new_tab == "program"
+            if ui_state.io_page is not None:
+                ui_state.io_page.set_visible(new_tab == "io")
 
         side_tabs.on("update:model-value", update_top_layout)
 
@@ -823,7 +841,7 @@ def _build_left_panels(panels_wrap: ui.element) -> dict:
 
         def update_bottom_layout():
             is_open = bool(bottom_tabs.value)
-            top_is_resizable = side_tabs.value == "program"
+            top_is_resizable = side_tabs.value in {"program", "io"}
             if is_open and top_is_resizable:
                 panels_wrap.classes(add="coupled")
             else:
@@ -940,7 +958,7 @@ def build_page_content() -> None:
             and os.getenv("PAROL6_COLLISION_CHECK", "1") == "0"
         ):
             ui.label(
-                "HARDWARE ACCEPTANCE MODE  •  80% SPEED CAP (J1/J2 PROTECTED)  •  COLLISION CHECKING NOT YET VALIDATED"
+                "HARDWARE MODE  •  OWNER PROFILE LIMITS ACTIVE  •  COLLISION CHECKING OFF"
             ).classes(
                 "absolute top-0 left-1/2 -translate-x-1/2 z-50 px-4 py-1 "
                 "rounded-b bg-orange-9 text-white text-xs font-bold shadow-lg"
@@ -1123,6 +1141,9 @@ async def _set_initial_mode(port: str) -> None:
     """
     stored = startup_mode.stored_startup_mode()
     launcher_mode = os.getenv("PAROL6_COMMANDER_MODE", "").strip().upper()
+    if launcher_mode == "HARDWARE" and os.getenv("PAROL6_UI_ATTACH_ONLY") == "1":
+        logger.info("Attaching UI to existing hardware state without startup Reset")
+        return
     if launcher_mode == "SIMULATOR":
         use_sim = True
     elif launcher_mode == "HARDWARE":
@@ -1218,7 +1239,8 @@ def _register_handlers() -> None:
 
             await _init_and_wait(port)
             await _set_initial_mode(port)
-            await _restore_settings()
+            if os.getenv("PAROL6_UI_ATTACH_ONLY") != "1":
+                await _restore_settings()
             # Sync editor slider mode now that simulator_active is known
             playback.sync_mode()
             # Spawn the MCP server if the user has opted in (no-op otherwise).
@@ -1724,6 +1746,7 @@ async def _status_consumer() -> None:
     joint_en_shadow: np.ndarray | None = None
     cart_en_shadow: dict[str, np.ndarray] = {}
     scene_epoch_shadow: int | None = None
+    scene_update_throttle = SceneUpdateThrottle()
     try:
         # Wait for server to be responsive before subscribing to multicast
         await client.wait_ready(timeout=15.0)
@@ -1764,6 +1787,12 @@ async def _status_consumer() -> None:
                     # Speeds arrive as rad/s from backend — convert to deg/s for display
                     np.rad2deg(status.speeds, out=robot_state.speeds)
                     robot_state.homed = status.homed
+                    robot_state.home_sensor_bits = status.home_sensor_bits
+                    robot_state.home_sensor_valid = status.home_sensor_valid
+                    robot_state.home_sensor_raw_available = (
+                        status.home_sensor_raw_available
+                    )
+                    robot_state.home_sensor_status_received_at = time.monotonic()
                     pose = st.pose
                     pose.tcp_speed = 0.3 * status.tcp_speed + 0.7 * pose.tcp_speed
 
@@ -1855,7 +1884,10 @@ async def _status_consumer() -> None:
 
                     if pc is not None:
                         with pc:
-                            update_ui_from_status()
+                            update_ui_from_status(
+                                update_scene=scene_update_throttle.should_update(now)
+                            )
+                            control_panel.update_motion_error(getattr(status, 'error', None))
 
                             readout_panel.update_conn_io()
                             action_log_service.process_status(

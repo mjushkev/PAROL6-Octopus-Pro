@@ -259,6 +259,7 @@ class ServoLCommand(MotionCommand[ServoLCmd]):
             PAROL6_ROBOT.robot,
             smoothed_pose,
             self._q_ik_seed,
+            streaming=True,
         )
         if ik_result.success and ik_result.q is not None:
             if self._ik_stopping:
@@ -287,15 +288,17 @@ class ServoLCommand(MotionCommand[ServoLCmd]):
                     self._q_commanded[:] = ik_result.q
                     cse.set_limits(self.p.speed, self.p.accel)
         else:
-            # IK failed — graceful deceleration
-            if not self._ik_stopping:
-                _ik_warn(
-                    logger,
-                    "[SERVOL] IK failed — decelerating: pos=%s",
-                    smoothed_pose[:3, 3],
-                )
-                cse.stop()
-                self._ik_stopping = True
+            # No invalid sample is sent. IDLE closes the existing P6B1 stream
+            # with FINISH: firmware drains already-validated targets and holds
+            # at the last one, without CLEAR/STOP or discarding the reference.
+            # Do not repeatedly re-arm CSE against this unreachable target.
+            detail = f"Reach limit: {ik_result.violations or 'no local IK solution'}; choose a reachable target"
+            logger.warning("[SERVOL] %s", detail)
+            cse.reset()
+            self.stop_and_idle(state)
+            self.fail(make_error(ErrorCode.IK_TARGET_UNREACHABLE, detail=detail))
+            state.error = self.robot_error
+            return ExecutionStatusCode.FAILED
 
         self._pos_rad_buf[:] = self._q_commanded
         rad_to_steps(self._pos_rad_buf, self._steps_buf)

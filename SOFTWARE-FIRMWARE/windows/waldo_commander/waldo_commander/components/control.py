@@ -151,20 +151,37 @@ class _EStopManager:
                         "text-center"
                     )
                 else:
-                    ui.label("Digital E-STOP Active").classes(
+                    ui.label("Software stop — holding position").classes(
                         "text-xl font-bold text-warning text-center"
                     )
                     ui.label("Robot motion has been stopped.").classes("text-center")
 
                     async def reset():
                         try:
-                            await self._client.reset()
+                            if not await self._client.reset():
+                                raise RuntimeError("Reset was not acknowledged")
                             self._digital_active = False
                             if self._dialog:
                                 self._dialog.close()
                                 self._dialog = None
                         except Exception as e:
                             logger.error("Reset after digital E-STOP failed: %s", e)
+                            ui.notify(f"Reset failed: {e}", color="negative")
+
+                    ui.label("Holding torque remains ON until explicitly released.")
+                    supported = ui.checkbox("The arm is mechanically supported")
+
+                    async def release():
+                        if not supported.value:
+                            return
+                        try:
+                            if not await self._client.release_motors():
+                                raise RuntimeError("Torque release was not acknowledged")
+                            ui.notify("Motor torque released. Home is required before moving.", color="warning")
+                        except Exception as e:
+                            ui.notify(f"Torque release failed: {e}", color="negative")
+
+                    ui.button("Release motor torque", on_click=release, color="negative").bind_enabled_from(supported, "value")
 
                     with ui.row().classes("gap-2 justify-center w-full mt-4"):
                         ui.button("Reset", on_click=reset).props(
@@ -640,6 +657,8 @@ class ControlPanel:
         # Click/hold handlers (initialized with ui_client in build())
         self.CLICK_HOLD_THRESHOLD_S: float = CLICK_HOLD_THRESHOLD_S
         self._joint_click_hold: _ClickHoldHandler | None = None
+        self._joint_jog_mode = "hold"
+        self._joint_step_pressed: set[tuple[int, str]] = set()
         self._cart_click_hold: _ClickHoldHandler | None = None
         # Quick presses can arrive while the previous step is still moving.
         # Serialize them so every click is based on the completed pose instead
@@ -678,6 +697,8 @@ class ControlPanel:
             None  # Track last sent to avoid duplicates
         )
         self._tcp_drag_active: bool = False
+        self._tcp_drag_generation: int = 0
+        self._tcp_send_busy: bool = False
 
         # Step input widget reference for dynamic suffix/tooltip
         self._step_input: ui.number | None = None
@@ -814,10 +835,16 @@ class ControlPanel:
         """
         if self._joint_click_hold:
             self._joint_click_hold.cleanup()
+        if hasattr(self, "_joint_step_pressed"):
+            self._joint_step_pressed.clear()
         if self._cart_click_hold:
             self._cart_click_hold.cleanup()
         self._jog_pressed_pos[:] = [False] * self._n_joints
         self._jog_pressed_neg[:] = [False] * self._n_joints
+        self._tcp_drag_active = False
+        self._tcp_drag_generation = getattr(self, '_tcp_drag_generation', 0) + 1
+        self._tcp_latest_pose = None
+        self._tcp_last_sent_pose = None
         for axis in self._cart_pressed_axes:
             self._cart_pressed_axes[axis] = False
         for button in (
@@ -1422,8 +1449,8 @@ class ControlPanel:
 
     # ---- Joint jog methods ----
 
-    async def set_joint_pressed(self, j: int, direction: str, is_pressed: bool) -> None:
-        """Hybrid click/hold: quick click => single step, press-and-hold => stream until release."""
+    async def set_joint_pressed(self, j: int, direction: str, is_pressed: bool, *, cancelled: bool = False) -> None:
+        """Hold streams while pressed; Step sends one increment on release."""
         if waldoctl.commander.status.editing_mode:
             if not is_pressed:
                 self._clear_active_jog_inputs()
@@ -1455,6 +1482,7 @@ class ControlPanel:
             other_dir = "neg" if direction == "pos" else "pos"
             other_key = (j, other_dir)
             self._joint_click_hold.cancel_key(other_key)
+            self._joint_step_pressed.discard(other_key)
             if other_dir == "pos":
                 self._jog_pressed_pos[j] = False
                 self._apply_pressed_style(self._joint_right_btns.get(j), False)
@@ -1502,23 +1530,22 @@ class ControlPanel:
             except Exception as e:
                 logger.error("Incremental joint move failed: %s", e)
 
-        def on_hold_start():
-            _set_pressed(True)
-            if not ui_state.joint_jog_timer.active:
-                self._joint_cadence.reset()
-            ui_state.joint_jog_timer.active = True
-
         def on_release(was_holding: bool):
             _set_pressed(False)
             _sync_timer()
 
-        await self._joint_click_hold.on_change(
-            key,
-            is_pressed,
-            on_click=on_click,
-            on_hold_start=on_hold_start,
-            on_release=on_release,
-        )
+        if self._joint_jog_mode == "hold":
+            # No click timer: even a short press must never enqueue a full step.
+            _set_pressed(is_pressed and not cancelled)
+            _sync_timer()
+        elif is_pressed:
+            self._joint_step_pressed.add(key)
+        else:
+            was_pressed = key in self._joint_step_pressed
+            self._joint_step_pressed.discard(key)
+            on_release(False)
+            if was_pressed and not cancelled:
+                await on_click()
 
     async def jog_tick(self) -> None:
         """Timer callback: send/update joint streaming jog if any button is pressed."""
@@ -1649,7 +1676,7 @@ class ControlPanel:
             speed = _norm_speed()
 
             # Priority 1: TransformControls drag actively providing absolute poses
-            if self._tcp_drag_active and self._tcp_latest_pose:
+            if self._tcp_drag_active and self._tcp_latest_pose and not self._tcp_send_busy:
                 # Skip resending an unchanged pose to avoid flooding duplicates.
                 if self._tcp_last_sent_pose is not None:
                     epsilon = 0.01  # 0.01mm position / 0.01deg rotation tolerance
@@ -1674,17 +1701,28 @@ class ControlPanel:
                     logger.debug("TCP Drag: First move (no last sent pose)")
 
                 try:
+                    self._tcp_send_busy = True
+                    generation = self._tcp_drag_generation
                     # Use speed for stream blending. The server enforces a
                     # minimum 200ms duration to keep commands alive long enough for
                     # subsequent updates to blend in, creating a "mouse trail" effect.
-                    await self.client.servo_l(
-                        list(self._tcp_latest_pose[:6]),
+                    sent_pose = list(self._tcp_latest_pose[:6])
+                    result = await self.client.servo_l(
+                        sent_pose,
                         speed=float(speed),
                         accel=_norm_accel(),
                     )
-                    self._tcp_last_sent_pose = list(self._tcp_latest_pose[:6])
+                    if result < 0:
+                        raise RuntimeError("Cartesian target rejected")
+                    if self._tcp_drag_active and generation == self._tcp_drag_generation:
+                        self._tcp_last_sent_pose = sent_pose
                 except Exception as e:
-                    logger.debug("TCP Cartesian move (timer) failed: %s", e)
+                    logger.warning("TCP Cartesian move failed: %s", e)
+                    if generation == self._tcp_drag_generation:
+                        self._clear_active_jog_inputs()
+                        ui.notify(f"Cartesian move rejected: {e}", color="negative")
+                finally:
+                    self._tcp_send_busy = False
                 self._cart_cadence.tick(
                     time.time(),
                     self.JOG_TICK_S,
@@ -1713,6 +1751,16 @@ class ControlPanel:
                 "cart",
             )
 
+    def update_motion_error(self, error) -> None:
+        """Surface async controller failures (stream acceptance is not completion)."""
+        message = str(error) if error is not None else None
+        if message == getattr(self, '_last_motion_error', None):
+            return
+        self._last_motion_error = message
+        if message:
+            self._clear_active_jog_inputs()
+            ui.notify(message, color='warning' if 'Reach limit:' in message else 'negative', timeout=8)
+
     def _handle_tcp_cartesian_move_start(self) -> None:
         """Handle start of a TCP TransformControls drag.
 
@@ -1723,6 +1771,8 @@ class ControlPanel:
             return
 
         self._tcp_last_sent_pose = None
+        self._tcp_drag_generation += 1
+        self._tcp_latest_pose = None
 
         if not self._tcp_drag_active:
             self._tcp_drag_active = True
@@ -1758,9 +1808,21 @@ class ControlPanel:
             self._cart_cadence.reset()
             t.active = True
 
-    def _handle_tcp_cartesian_move_end(self) -> None:
+    async def _handle_tcp_cartesian_move_end(self) -> None:
         """End of a TCP TransformControls drag: wait for motion to stop, then record."""
         logger.debug("TCP Drag: END event received")
+        generation = self._tcp_drag_generation
+        if self._tcp_drag_active and self._tcp_latest_pose is not None:
+            # Flush a short drag's latest sample before deactivating the timer.
+            # Never replay an old drag after Stop/Home or a newer drag begins.
+            while self._tcp_send_busy and generation == self._tcp_drag_generation:
+                await asyncio.sleep(0.01)
+            if generation != self._tcp_drag_generation:
+                return
+            await self.cart_jog_tick()
+        if generation != self._tcp_drag_generation:
+            return
+        self._tcp_latest_pose = None
         if self._tcp_drag_active:
             self._tcp_drag_active = False
             self._schedule_jog_end_wait()
@@ -1812,7 +1874,7 @@ class ControlPanel:
             pose[joint_index] = tgt
             spd = _norm_speed()
 
-            await self.client.move_j(pose, speed=spd)
+            await self.client.move_j(pose, speed=spd, accel=_norm_accel())
         except Exception as e:
             logger.error("Go to joint angle failed: %s", e)
 
@@ -1833,10 +1895,12 @@ class ControlPanel:
             target[joint_index] = float(lo if which == "min" else hi)
             spd = _norm_speed()
 
-            await self.client.move_j(target, speed=spd)
+            await self.client.move_j(target, speed=spd, accel=_norm_accel())
         except Exception as e:
             logger.error("Go to joint limit failed: %s", e)
-            ui.notify(f"Failed joint move: {e}", color="negative")
+            if self._ui_client is not None:
+                with self._ui_client:
+                    ui.notify(f"Failed joint move: {e}", color="negative")
 
     # ---- Gizmo control methods ----
 
@@ -1902,12 +1966,32 @@ class ControlPanel:
             return
 
         try:
-            _ = await self.client.home()
-            logger.info("HOME sent")
+            generation = getattr(self, "_stop_generation", 0)
+            self._clear_active_jog_inputs()
+            # Home is an explicit operator recovery/reference request. It
+            # never appends a Cartesian-ready move and never silently fails.
+            if not await self.client.reset():
+                raise RuntimeError("Home recovery was not acknowledged")
+            if generation != getattr(self, "_stop_generation", 0):
+                return
+            ui.notify("Homing: release active switches, seek and slowly re-latch", color="info")
+            index = await self.client.home(wait=True, timeout=610.0)
+            if index < 0:
+                raise RuntimeError("Controller rejected Home")
+            if generation != getattr(self, "_stop_generation", 0):
+                return
+            logger.info("HOME complete (J5 -50 degree standby; no ready move)")
+            ui.notify("Home complete — J5 at −50° standby", color="positive")
 
             motion_recorder.record_action("home")
         except Exception as e:
             logger.error("HOME failed: %s", e)
+            ui.notify(
+                f"Home failed: {e}",
+                color="negative",
+                timeout=10000,
+                close_button=True,
+            )
 
     async def reset_to_default(self) -> None:
         """Clear a software stop and move to the calibrated Cartesian work pose.
@@ -1916,36 +2000,51 @@ class ControlPanel:
         first. The work pose is intentionally away from the near-singular home
         standby so Cartesian buttons and the TCP gizmo have a valid IK seed.
         """
+        if getattr(self, "_ready_in_progress", False):
+            return
         if waldoctl.commander.status.editing_mode:
             if ui_state.urdf_scene:
                 ui_state.urdf_scene.apply_editing_home()
             return
         if not self._movement_allowed():
             return
+        self._ready_in_progress = True
         try:
+            generation = getattr(self, "_stop_generation", 0)
             self._clear_active_jog_inputs()
-            was_homed = bool(robot_state.homed)
-            await self.client.reset()
-            await asyncio.sleep(0.15)
-            if not was_homed:
-                home_index = await self.client.home(wait=True, timeout=120.0)
+            if not await self.client.reset():
+                raise RuntimeError("Reset was not acknowledged")
+            status = await self.client.status()
+            if status is None:
+                raise RuntimeError("Cannot verify current home reference")
+            if generation != getattr(self, "_stop_generation", 0):
+                return
+            # Use post-Reset controller evidence, not an old browser flag.
+            if not status.homed:
+                home_index = await self.client.home(wait=True, timeout=610.0)
                 if home_index < 0:
                     raise RuntimeError("controller rejected the homing sequence")
+            if generation != getattr(self, "_stop_generation", 0):
+                return
             index = await self.client.move_j(
                 list(PROFILE.default_work_pose_deg),
-                speed=min(_norm_speed(), 0.25),
+                speed=min(_norm_speed(), 0.50),
                 accel=min(_norm_accel(), 0.25),
+                wait=True,
+                timeout=180.0,
             )
             if index < 0:
                 raise RuntimeError("controller rejected the default-position move")
-            logger.info("RESET TO DEFAULT sent (Cartesian-ready owner work pose)")
+            logger.info("RESET TO DEFAULT completed (Cartesian-ready owner work pose)")
             motion_recorder.record_action(
                 "move_j", angles=list(PROFILE.default_work_pose_deg)
             )
-            ui.notify("Moving to calibrated Cartesian-ready position", color="positive")
+            ui.notify("Reached calibrated Cartesian-ready position", color="positive")
         except Exception as e:
             logger.error("RESET TO DEFAULT failed: %s", e)
             ui.notify(f"Reset to default failed: {e}", color="negative")
+        finally:
+            self._ready_in_progress = False
 
     async def set_j1_home_mode(self, mode: str) -> None:
         """Persist and send the owner-specific J1 homing selection."""
@@ -2057,11 +2156,21 @@ class ControlPanel:
 
     async def on_estop_click(self) -> None:
         """Trigger digital E-STOP (protective stop, latched until Reset)."""
-        if waldoctl.commander.status.io.estop == 0:
-            ui.notify("Physical E-STOP is active - release it first", color="warning")
+        self._stop_generation = getattr(self, "_stop_generation", 0) + 1
+        self._clear_active_jog_inputs()
+        # Always attempt the stop, even if the displayed I/O is stale/active.
+        try:
+            if not await self.client.estop():
+                raise RuntimeError("No stop acknowledgement")
+        except Exception as exc:
+            ui.notify(f"STOP NOT CONFIRMED: {exc}. Use the physical E-stop if moving.",
+                      color="negative", timeout=0)
             return
-
-        await self.client.estop()
+        if is_any_program_running():
+            try:
+                await script_exec.stop()
+            except Exception:
+                logger.exception("Could not stop user program after protective stop")
         if self.estop:
             self.estop._digital_active = True
             self.estop.show(is_physical=False)
@@ -2103,12 +2212,21 @@ class ControlPanel:
             ui.tab_panels(jog_mode_tabs, value=joint_tab)
             .classes("cp-jog-panels w-full")
             .style(
-                "width: 100%; height: min(290px, calc(100vh - 350px));"
-                " min-height: 250px;"
+                "width: 100%; height: auto; min-height: 0;"
+                " max-height: max(150px, calc(100dvh - 350px)); overflow-y: auto;"
             )
         ):
             # Joint jog panel
             with ui.tab_panel(joint_tab).classes("gap-1 w-full"):
+                def set_joint_jog_mode(e):
+                    self._clear_active_jog_inputs()
+                    self._joint_jog_mode = e.value
+
+                ui.toggle(
+                    {"hold": "Hold to jog", "step": "Step"},
+                    value=self._joint_jog_mode, on_change=set_joint_jog_mode,
+                ).mark("joint-jog-mode")
+                ui.label("Hold + / − to jog; release or move off the button to stop. Step uses the selected increment.").classes("text-xs text-gray-400")
                 joint_names = list(ui_state.active_robot.joints.names)
 
                 def make_joint_row(idx: int, name: str):
@@ -2242,17 +2360,20 @@ class ControlPanel:
                                 backward=check_lower_limit,
                             )
                             left_btn.on(
-                                "mousedown",
+                                "pointerdown",
                                 partial(self.set_joint_pressed, idx, "neg", True),
                             )
                             left_btn.on(
-                                "mouseup",
+                                "pointerup",
                                 partial(self.set_joint_pressed, idx, "neg", False),
                             )
                             left_btn.on(
-                                "mouseleave",
-                                partial(self.set_joint_pressed, idx, "neg", False),
+                                "pointerleave",
+                                partial(self.set_joint_pressed, idx, "neg", False, cancelled=True),
                             )
+                            left_btn.on("pointercancel", partial(self.set_joint_pressed, idx, "neg", False, cancelled=True))
+                            left_btn.on("blur", partial(self.set_joint_pressed, idx, "neg", False, cancelled=True))
+                            left_btn.style("touch-action: none; user-select: none")
 
                             # Right plus pill
                             right_btn = (
@@ -2277,17 +2398,20 @@ class ControlPanel:
                                 backward=check_upper_limit,
                             )
                             right_btn.on(
-                                "mousedown",
+                                "pointerdown",
                                 partial(self.set_joint_pressed, idx, "pos", True),
                             )
                             right_btn.on(
-                                "mouseup",
+                                "pointerup",
                                 partial(self.set_joint_pressed, idx, "pos", False),
                             )
                             right_btn.on(
-                                "mouseleave",
-                                partial(self.set_joint_pressed, idx, "pos", False),
+                                "pointerleave",
+                                partial(self.set_joint_pressed, idx, "pos", False, cancelled=True),
                             )
+                            right_btn.on("pointercancel", partial(self.set_joint_pressed, idx, "pos", False, cancelled=True))
+                            right_btn.on("blur", partial(self.set_joint_pressed, idx, "pos", False, cancelled=True))
+                            right_btn.style("touch-action: none; user-select: none")
 
                             self._joint_left_btns[idx] = left_btn
                             self._joint_right_btns[idx] = right_btn
@@ -2407,8 +2531,8 @@ class ControlPanel:
             # Settings panel
             with ui.tab_panel(settings_tab).classes("gap-0 p-0 w-full"):
                 with ui.scroll_area().classes(
-                    "settings-scroll w-full h-full p-0"
-                ):
+                    "settings-scroll w-full p-0"
+                ).style("height: min(290px, max(150px, calc(100dvh - 350px)))"):
                     self._settings_content = SettingsContent(self.client)
                     self._settings_content.build_embedded(
                         ai_control_section=self._build_control_mode_selector
@@ -2514,6 +2638,16 @@ class ControlPanel:
         """
         # Capture UI client for background task operations
         self._ui_client = ui.context.client
+        ui.on("joint_jog_cancel", self._clear_active_jog_inputs)
+        ui.add_body_html('''<script>
+            if (!window.waldoJointJogCancelInstalled) {
+                window.waldoJointJogCancelInstalled = true;
+                window.addEventListener('blur', () => emitEvent('joint_jog_cancel', {}));
+                document.addEventListener('visibilitychange', () => {
+                    if (document.hidden) emitEvent('joint_jog_cancel', {});
+                });
+            }
+        </script>''')
         self.estop = _EStopManager(self.client, lambda: self._ui_client)
 
         def ui_client_fn() -> object:
@@ -2628,6 +2762,9 @@ class ControlPanel:
 
     def _build_action_row(self) -> None:
         """Build the main robot actions and jog step input."""
+        ready_pose_label = ", ".join(
+            f"{angle:g}°" for angle in PROFILE.default_work_pose_deg
+        )
         with ui.row().classes("cp-action-row gap-1 items-center w-full no-wrap"):
             ui.button(icon="home", on_click=self.send_home).props(
                 "dense round unelevated color=teal-6"
@@ -2640,7 +2777,7 @@ class ControlPanel:
                 .props("dense round unelevated color=blue-7")
                 .tooltip(
                     "Reset software stop and move to Cartesian-ready default: "
-                    "[0°, 30°, 30°, 20°, -170°, 30°]"
+                    f"[{ready_pose_label}]"
                 )
                 .mark("btn-reset-default")
             )
@@ -2753,7 +2890,7 @@ class ControlPanel:
                 icon="dangerous", color="negative", on_click=self.on_estop_click
             ).props("round unelevated dense").classes(
                 "glass-btn text-xl cp-estop-btn"
-            ).tooltip("E-Stop (Esc)").mark("btn-estop")
+            ).tooltip("Software stop / supported-arm torque release (Esc)").mark("btn-estop")
 
     def cleanup(self) -> None:
         """Cancel background timers during shutdown."""

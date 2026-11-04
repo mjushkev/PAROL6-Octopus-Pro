@@ -149,6 +149,48 @@ class TestPanelResize:
         final_height = bottom.rect["height"]
         assert abs(final_height - initial_height) > 10 or final_height >= initial_height
 
+    def test_io_panel_autofits_content_instead_of_reusing_large_saved_size(
+        self, class_screen: "Screen"
+    ) -> None:
+        """I/O opens to its measured content height even with stale large prefs."""
+        wait_ready(class_screen)
+        js(
+            class_screen,
+            "window.PanelResize.getSizes().io = {width: 520, height: 470, group: 'top'};",
+        )
+        click_tab(class_screen, "program")
+        click_tab(class_screen, "io")
+
+        deadline = time.time() + 3.0
+        dimensions = None
+        while time.time() < deadline:
+            dimensions = js(
+                class_screen,
+                """
+                const panel = document.querySelector('.io-panel');
+                const container = document.querySelector('.top-panels-container');
+                return {
+                    width: container.offsetWidth,
+                    height: container.offsetHeight,
+                    contentWidth: panel.scrollWidth,
+                    contentHeight: panel.scrollHeight,
+                };
+                """,
+            )
+            if (
+                dimensions
+                and dimensions["height"] >= dimensions["contentHeight"] - 2
+                and dimensions["width"] >= dimensions["contentWidth"] - 2
+            ):
+                break
+            time.sleep(0.05)
+
+        assert dimensions is not None
+        assert dimensions["height"] >= dimensions["contentHeight"] - 2
+        assert dimensions["width"] >= dimensions["contentWidth"] - 2
+        assert dimensions["height"] < 470
+        assert dimensions["width"] < 520
+
     def test_resize_respects_min_constraints(self, class_screen: "Screen") -> None:
         """Panels cannot be resized below minimum dimensions."""
         click_tab(class_screen, "program")

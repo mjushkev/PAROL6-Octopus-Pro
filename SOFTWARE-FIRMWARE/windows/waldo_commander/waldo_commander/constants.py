@@ -110,8 +110,8 @@ class _Config:
         return 1.0 / max(self.webapp_control_rate_hz, 1.0)
 
 
-# Default 3D scene camera position
-DEFAULT_CAMERA = dict(x=0.3, y=0.3, z=0.22, look_at_z=0.22)
+# Pan the camera and target down together to frame the robot slightly higher.
+DEFAULT_CAMERA = dict(x=0.3, y=0.3, z=0.18, look_at_z=0.18)
 
 # Gripper camera feed resolution
 CAMERA_FEED_W = 640

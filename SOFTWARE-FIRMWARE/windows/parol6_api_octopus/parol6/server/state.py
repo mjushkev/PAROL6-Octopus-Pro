@@ -216,6 +216,11 @@ class ControllerState:
     )
     InOut_in: np.ndarray = field(default_factory=lambda: np.zeros((8,), dtype=np.uint8))
     Homed_in: np.ndarray = field(default_factory=lambda: np.zeros((8,), dtype=np.uint8))
+    # Read-only P6B1 home-switch telemetry. Low byte is debounced levels;
+    # high byte is raw levels when the negotiated firmware supports it.
+    home_sensor_bits: int = 0
+    home_sensor_valid: bool = False
+    home_sensor_raw_available: bool = False
     Temperature_error_in: np.ndarray = field(
         default_factory=lambda: np.zeros((8,), dtype=np.uint8)
     )
@@ -348,6 +353,9 @@ class ControllerState:
         self.InOut_in.fill(0)
         self.InOut_in[4] = 1  # E-STOP released (0=pressed, 1=released)
         self.Homed_in.fill(0)
+        self.home_sensor_bits = 0
+        self.home_sensor_valid = False
+        self.home_sensor_raw_available = False
         self.Temperature_error_in.fill(0)
         self.Position_error_in.fill(0)
         self.Timeout_out = 0

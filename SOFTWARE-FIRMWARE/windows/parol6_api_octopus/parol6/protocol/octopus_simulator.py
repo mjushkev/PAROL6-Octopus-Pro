@@ -58,6 +58,33 @@ class BufferedControllerSimulator:
         payload = encode_ack(request.sequence, len(self.queue), self.queue_capacity, self.state)
         return self._packet(MessageType.ACK, payload)
 
+    def _halt(self, *, release: bool = False, retain_idle: bool = False) -> None:
+        reference = (ControllerState.HOMED if retain_idle and not release and
+                     not self.faults and self.state & ControllerState.HOMED and
+                     self.state & ControllerState.MOTORS_ENABLED and
+                     not self.state & (ControllerState.RUNNING | ControllerState.ARMED) and
+                     not self.queue and not any(self.speeds) else ControllerState(0))
+        held = ControllerState(0) if release else self.state & ControllerState.MOTORS_ENABLED
+        self.queue.clear()
+        self.finish_requested = False
+        self.speeds = (0,) * 6
+        self.state = (ControllerState.FAULT if self.faults else ControllerState.STOPPED) | held | reference
+
+    def _latch_fault(self, fault: Fault) -> None:
+        self.faults |= fault
+        self._halt()
+
+    def stop_at_boundary(self) -> None:
+        """Expected contact event; geometric classification is tested natively."""
+        if self.faults or not self.state & ControllerState.HOMED:
+            self._latch_fault(Fault.LIMIT)
+            return
+        self.queue.clear()
+        self.finish_requested = False
+        self.speeds = (0,) * 6
+        self.state = (ControllerState.IDLE | ControllerState.HOMED |
+                      ControllerState.MOTORS_ENABLED | ControllerState.BOUNDARY_STOPPED)
+
     def receive(self, data: bytes | bytearray | memoryview) -> list[bytes]:
         """Process arbitrary serial chunks and return encoded response frames."""
         before_bad = self.decoder.bad_frames
@@ -71,10 +98,13 @@ class BufferedControllerSimulator:
 
         # STOP is accepted before handshake, during faults, and if replayed.
         if packet.message_type is MessageType.STOP:
-            self.queue.clear()
-            self.finish_requested = False
-            self.speeds = (0, 0, 0, 0, 0, 0)
+            self._halt(release=True)
             self.state = ControllerState.STOPPED
+            self.last_sequence = packet.sequence
+            return self._ack(packet)
+
+        if packet.message_type is MessageType.HOLD_STOP:
+            self._halt(retain_idle=packet.payload == b"\x01")
             self.last_sequence = packet.sequence
             return self._ack(packet)
 
@@ -96,39 +126,49 @@ class BufferedControllerSimulator:
         if not self.handshake_complete:
             return self._error(packet, ErrorCode.CAPABILITY_MISMATCH)
         if self.last_sequence is not None and packet.sequence <= self.last_sequence:
-            self.faults |= Fault.REPLAY
+            self._latch_fault(Fault.REPLAY)
             return self._error(packet, ErrorCode.REPLAY)
         self.last_sequence = packet.sequence
 
         if packet.message_type is MessageType.CLEAR:
-            self.queue.clear()
-            self.finish_requested = False
+            self._halt(retain_idle=packet.payload == b"\x01")
             self.faults = Fault.NONE
-            self.state = ControllerState.IDLE
+            self.state = ControllerState.IDLE | (self.state & (ControllerState.MOTORS_ENABLED | ControllerState.HOMED))
             return self._ack(packet)
         if self.faults:
-            return self._error(packet, ErrorCode.FAULT_LATCHED)
+            return self._packet(MessageType.ERROR, encode_error(packet.sequence, ErrorCode.FAULT_LATCHED, int(self.faults)))
+
+        if (self.state & ControllerState.BOUNDARY_STOPPED and packet.message_type in
+                (MessageType.ENQUEUE, MessageType.START, MessageType.FINISH)):
+            return self._ack(packet)
+
+        if packet.message_type is MessageType.HOME:
+            # Packet-level stand-in only; production homing phases are tested
+            # separately by the native C++ harness with simulated GPIO edges.
+            self._halt()
+            self.state = ControllerState.IDLE | ControllerState.HOMED | ControllerState.MOTORS_ENABLED
+            return self._ack(packet)
 
         if packet.message_type is MessageType.ENQUEUE:
+            if not self.state & ControllerState.HOMED:
+                return self._error(packet, ErrorCode.NOT_ARMED)
             try:
                 batch = SetpointBatch.decode(packet.payload)
             except ProtocolError:
-                self.faults |= Fault.BAD_FRAME
-                self.state = ControllerState.FAULT
+                self._latch_fault(Fault.BAD_FRAME)
                 return self._error(packet, ErrorCode.INVALID_PAYLOAD)
             if len(self.queue) + len(batch.setpoints) > self.queue_capacity:
-                self.faults |= Fault.QUEUE_OVERFLOW
-                self.state = ControllerState.FAULT
+                self._latch_fault(Fault.QUEUE_OVERFLOW)
                 return self._error(packet, ErrorCode.QUEUE_OVERFLOW)
             self.period_us = batch.period_us
             self.queue.extend(batch.setpoints)
-            self.state = ControllerState.ARMED | ControllerState.MOTORS_ENABLED
+            self.state = ControllerState.ARMED | ControllerState.MOTORS_ENABLED | ControllerState.HOMED
             return self._ack(packet)
 
         if packet.message_type is MessageType.START:
-            if not self.queue:
+            if not self.queue or not self.state & ControllerState.HOMED:
                 return self._error(packet, ErrorCode.NOT_ARMED)
-            self.state = ControllerState.RUNNING | ControllerState.MOTORS_ENABLED
+            self.state = ControllerState.RUNNING | ControllerState.MOTORS_ENABLED | ControllerState.HOMED
             self.finish_requested = False
             return self._ack(packet)
         if packet.message_type is MessageType.FINISH:
@@ -157,19 +197,14 @@ class BufferedControllerSimulator:
                 elif self.finish_requested:
                     self.finish_requested = False
                     self.speeds = (0, 0, 0, 0, 0, 0)
-                    self.state = ControllerState.IDLE | ControllerState.MOTORS_ENABLED
+                    self.state = ControllerState.IDLE | ControllerState.MOTORS_ENABLED | ControllerState.HOMED
                 else:
-                    self.faults |= Fault.QUEUE_UNDERRUN
-                    self.speeds = (0, 0, 0, 0, 0, 0)
-                    self.state = ControllerState.FAULT
+                    self._latch_fault(Fault.QUEUE_UNDERRUN)
             if (
                 self.state & (ControllerState.ARMED | ControllerState.RUNNING)
                 and self.now_ms - self.last_host_activity_ms > self.watchdog_ms
             ):
-                self.queue.clear()
-                self.speeds = (0, 0, 0, 0, 0, 0)
-                self.faults |= Fault.WATCHDOG
-                self.state = ControllerState.FAULT
+                self._latch_fault(Fault.WATCHDOG)
         self.now_ms = target
 
     def status(self) -> Status:

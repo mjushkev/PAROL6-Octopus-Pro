@@ -85,6 +85,7 @@ class JogLCommand(MotionCommand[JogLCmd]):
         "_dq_buf",
         "_pos_rad_buf",
         "_vel_ratio",
+        "_jog_initialized",
     )
 
     def __init__(self, p: JogLCmd):
@@ -94,6 +95,7 @@ class JogLCommand(MotionCommand[JogLCmd]):
         self._axis_index = 0
         self._axis_sign = 1.0
         self._vel_ratio = 1.0
+        self._jog_initialized = False
 
         self._dot_buf = np.zeros((), dtype=np.float64)
         self._q_commanded = np.zeros(6, dtype=np.float64)
@@ -115,10 +117,9 @@ class JogLCommand(MotionCommand[JogLCmd]):
         self._axis_index = max_idx - 3 if max_idx >= 3 else max_idx
         self._axis_sign = 1.0 if vels[max_idx] >= 0 else -1.0
         self.start_timer(self.p.duration)
-        self._ik_stopping = False
 
     def _track_and_send(self, state: "ControllerState", ik_q: np.ndarray) -> None:
-        """Velocity-clamp IK result, update tracked position, send MOVE."""
+        """Follow IK through the joint brake planner, bounded by joint limits."""
         self._q_ik_seed[:] = ik_q
         dq = self._dq_buf
         for i in range(6):
@@ -131,7 +132,16 @@ class JogLCommand(MotionCommand[JogLCmd]):
         else:
             self._q_commanded[:] = ik_q
             self._vel_ratio = 1.0
-        self._pos_rad_buf[:] = self._q_commanded
+        # Cartesian velocity clamping alone permits instantaneous joint
+        # acceleration changes and offers no braking distance at a joint
+        # boundary. Use the same bounded joint planner as hold-to-jog.
+        se = state.streaming_executor
+        se.set_position_target(self._q_commanded.tolist())
+        se.set_limits(0.8, self.p.accel)
+        pos, _vel, _finished = se.tick()
+        self._q_commanded[:] = pos
+        self._q_ik_seed[:] = pos
+        self._pos_rad_buf[:] = pos
         rad_to_steps(self._pos_rad_buf, self._steps_buf)
         self.set_move_position(state, self._steps_buf)
 
@@ -139,34 +149,38 @@ class JogLCommand(MotionCommand[JogLCmd]):
         """Execute one tick of Cartesian jogging."""
         cse = state.cartesian_streaming_executor
 
-        # Initialize only if not already active (preserve velocity across streaming)
-        if not cse.active:
+        # Only parameter refreshes on THIS command preserve trajectory state.
+        # A new jog must not reuse an executor left active by a cancelled jog.
+        if not self._jog_initialized:
+            cse.reset()
+            state.streaming_executor.reset()
             steps_to_rad(state.Position_in, self._q_rad_buf)
+            state.streaming_executor.sync_position(self._q_rad_buf)
+            state.streaming_executor.set_limits(1.0, self.p.accel)
             cse.sync_pose(get_fkine_se3(state))
             cse.set_limits(1.0, self.p.accel)
             self._q_commanded[:] = self._q_rad_buf
             self._q_ik_seed[:] = self._q_rad_buf
             self._vel_ratio = 1.0
+            self._jog_initialized = True
 
         # Handle timer expiry - stop smoothly
-        if self.timer_expired():
+        if self.timer_expired() or self._ik_stopping:
             cse.set_jog_velocity_1dof(self._axis_index, 0.0, self.is_rotation)
-            smoothed_pose, smoothed_vel, finished = cse.tick()
-
-            np.dot(smoothed_vel, smoothed_vel, out=self._dot_buf)
-            if not finished and self._dot_buf > 1e-8:
-                ik_result = solve_ik(PAROL6_ROBOT.robot, smoothed_pose, self._q_ik_seed)
-                if ik_result.success and ik_result.q is not None:
-                    # Keep streaming while escaping from inside a keep-out,
-                    # else the target freezes at release and the arm jerks.
-                    checker = PAROL6_ROBOT.collision
-                    if checker is None or not collision_blocked(
-                        checker, self._q_commanded, ik_result.q
-                    ):
-                        self._track_and_send(state, ik_result.q)
+            cse.tick()
+            se = state.streaming_executor
+            self._dq_buf.fill(0.0)
+            se.set_bounded_jog_velocity(self._dq_buf)
+            pos, vel, finished = se.tick()
+            self._q_commanded[:] = pos
+            self._q_ik_seed[:] = pos
+            rad_to_steps(pos, self._steps_buf)
+            self.set_move_position(state, self._steps_buf)
+            if not finished and np.dot(vel, vel) > 1e-12:
                 return ExecutionStatusCode.EXECUTING
 
             cse.active = False
+            se.active = False
             self.finish()
             self.stop_and_idle(state)
             return ExecutionStatusCode.COMPLETED
@@ -190,15 +204,12 @@ class JogLCommand(MotionCommand[JogLCmd]):
         if self._vel_ratio > 1.0:
             velocity /= self._vel_ratio
 
-        # While stopping, leave the CSE target at zero — re-commanding full
-        # velocity every tick would defeat cse.stop()'s deceleration.
-        if not self._ik_stopping:
-            if self.p.frame == "WRF":
-                cse.set_jog_velocity_1dof_wrf(
-                    self._axis_index, velocity, self.is_rotation
-                )
-            else:
-                cse.set_jog_velocity_1dof(self._axis_index, velocity, self.is_rotation)
+        if self.p.frame == "WRF":
+            cse.set_jog_velocity_1dof_wrf(
+                self._axis_index, velocity, self.is_rotation
+            )
+        else:
+            cse.set_jog_velocity_1dof(self._axis_index, velocity, self.is_rotation)
 
         smoothed_pose, smoothed_vel, _finished = cse.tick()
 
@@ -208,23 +219,15 @@ class JogLCommand(MotionCommand[JogLCmd]):
             self._q_ik_seed,
         )
         if not ik_result.success or ik_result.q is None:
-            if not self._ik_stopping:
-                _ik_warn(
-                    logger,
-                    "[CARTJOG] IK failed - initiating graceful stop: pos=%s",
-                    smoothed_pose[:3, 3],
-                )
-                cse.stop()
-                self._ik_stopping = True
-            else:
-                # Still failing, check if we've stopped decelerating
-                np.dot(smoothed_vel, smoothed_vel, out=self._dot_buf)
-                if self._dot_buf < 1e-8:
-                    cse.sync_pose(get_fkine_se3(state))
-                    cse.active = False
-                    self.finish()
-                    return ExecutionStatusCode.COMPLETED
-            return ExecutionStatusCode.EXECUTING
+            _ik_warn(logger, "[CARTJOG] Reachability boundary - stopping jog")
+            self._ik_stopping = True
+            return self.execute_step(state)
+
+        if (np.any(ik_result.q < LIMITS.joint.position.rad[:, 0] - 1e-10)
+                or np.any(ik_result.q > LIMITS.joint.position.rad[:, 1] + 1e-10)):
+            cse.stop()
+            self._ik_stopping = True
+            return self.execute_step(state)
 
         # Predicted collision decelerates like an IK failure (no mid-jog
         # raise); escaping from inside a keep-out stays allowed, mirroring the
@@ -245,24 +248,7 @@ class JogLCommand(MotionCommand[JogLCmd]):
                 state.collision_active = True
                 cse.stop()
                 self._ik_stopping = True
-            return ExecutionStatusCode.EXECUTING
-
-        # Reachable + collision-free again — resume jogging.
-        if self._ik_stopping:
-            logger.info("[CARTJOG] constraint cleared - resuming jog")
-            state.clear_collision()
-            steps_to_rad(state.Position_in, self._q_rad_buf)
-            cse.sync_pose(get_fkine_se3(state))
-            self._q_commanded[:] = self._q_rad_buf
-            self._q_ik_seed[:] = self._q_rad_buf
-            self._vel_ratio = 1.0
-            self._ik_stopping = False
-            if self.p.frame == "WRF":
-                cse.set_jog_velocity_1dof_wrf(
-                    self._axis_index, velocity, self.is_rotation
-                )
-            else:
-                cse.set_jog_velocity_1dof(self._axis_index, velocity, self.is_rotation)
+            return self.execute_step(state)
 
         self._track_and_send(state, ik_result.q)
 

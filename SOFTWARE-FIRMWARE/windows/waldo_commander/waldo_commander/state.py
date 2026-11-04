@@ -95,6 +95,11 @@ class RobotState(ChangeNotifierMixin):
     # All joints homed, from the status stream. Seeds dry-run previews so an
     # unhomed robot's preview mirrors the controller's planned-motion gate.
     homed: bool = True
+    # Read-only P6B1 snapshot of the joint home/limit input levels.
+    home_sensor_bits: int = 0
+    home_sensor_valid: bool = False
+    home_sensor_raw_available: bool = False
+    home_sensor_status_received_at: float = 0.0
     executing_index: int = -1
     completed_index: int = -1
     _change_listeners: list[Callable[[], None]] = field(
@@ -110,6 +115,10 @@ class RobotState(ChangeNotifierMixin):
         self.tool_time_series.clear()
         self.speeds[:] = 0.0
         self.homed = True
+        self.home_sensor_bits = 0
+        self.home_sensor_valid = False
+        self.home_sensor_raw_available = False
+        self.home_sensor_status_received_at = 0.0
         self.executing_index = -1
         self.completed_index = -1
 
@@ -241,6 +250,7 @@ class UiState:
     # Tooltip of the playback bar's pose-capture button; EditorPanel retargets
     # its text as the cursor/selection context changes.
     capture_pose_tooltip: Any = None  # ui.tooltip | None at runtime
+    capture_move_type: str = "joints"
 
     # Plugin panels discovered via the `waldoctl.panels` entry-point group.
     # Populated on first page build, cached for the process; ordered by (slot, order, id).

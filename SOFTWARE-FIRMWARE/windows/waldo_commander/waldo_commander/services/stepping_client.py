@@ -255,6 +255,12 @@ class SteppingClientWrapper:
         self._flush_blend()
         return attr
 
+    def close(self) -> None:
+        """Release client resources without completing pending motion on error."""
+        self._in_blend = False
+        self._last_blend_index = -1
+        self._wrapped.close()
+
     def _wrap_motion_method(self, name: str, method: Callable) -> Callable:
         """Create a wrapper function for a motion method."""
 

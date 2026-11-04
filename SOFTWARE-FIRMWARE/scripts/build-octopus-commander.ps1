@@ -1,29 +1,34 @@
 [CmdletBinding()]
-param()
+param([string]$Python = "")
 
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $project = Join-Path $repoRoot "firmware\octopus_h723_commander"
-$python = Join-Path $env:USERPROFILE ".cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe"
-$pioPackages = Join-Path (Split-Path -Parent $repoRoot) "tmp\pio-env\Lib\site-packages"
+$workspaceRoot = Split-Path -Parent $repoRoot
+if (-not $Python) { $Python = $env:PAROL6_BUILD_PYTHON }
+if (-not $Python) {
+    $buildPython = Join-Path $workspaceRoot ".venv-build\Scripts\python.exe"
+    if (Test-Path -LiteralPath $buildPython) { $Python = $buildPython }
+}
+if (-not $Python) {
+    $command = Get-Command python.exe -ErrorAction SilentlyContinue
+    if ($command -and $command.Source -notlike "*WindowsApps*") { $Python = $command.Source }
+}
+if (-not $Python) { throw "Pass -Python with an interpreter containing platformio and pyelftools. See docs/SETUP.md." }
 $elf = Join-Path $project ".pio\build\octopus_h723_commander\firmware.elf"
-$release = Join-Path $repoRoot "dist\commander-1.0.0-rc7"
+$binary = Join-Path $project ".pio\build\octopus_h723_commander\firmware.bin"
+$release = Join-Path $repoRoot "dist\commander-1.0.0-rc23"
 
-if (-not (Test-Path -LiteralPath $python)) {
-    throw "The pinned Python runtime is missing: $python"
-}
-if (-not (Test-Path -LiteralPath $pioPackages)) {
-    throw "The pinned PlatformIO environment is missing: $pioPackages"
-}
-
-$env:PLATFORMIO_CORE_DIR = Join-Path $env:USERPROFILE ".platformio"
-$env:PYTHONPATH = $pioPackages
-& $python -m platformio run --project-dir $project --target checkprogsize --jobs 1
+if (-not $env:PLATFORMIO_CORE_DIR) { $env:PLATFORMIO_CORE_DIR = Join-Path $env:USERPROFILE ".platformio" }
+& $Python -c "import platformio; from elftools.elf.elffile import ELFFile"
+if ($LASTEXITCODE -ne 0) { throw "Install platformio and pyelftools into -Python's environment; see docs/SETUP.md." }
+& $Python -m platformio run --project-dir $project --jobs 1
 if ($LASTEXITCODE -ne 0) { throw "Commander firmware compile/verification failed" }
 
 New-Item -ItemType Directory -Path $release -Force | Out-Null
-& $python (Join-Path $project "make_firmware_bin.py") `
+& $Python (Join-Path $project "make_firmware_bin.py") `
     --elf $elf `
+    --binary $binary `
     --output (Join-Path $release "firmware.bin") `
     --manifest (Join-Path $release "firmware-manifest.json")
 if ($LASTEXITCODE -ne 0) { throw "Commander firmware packaging failed" }

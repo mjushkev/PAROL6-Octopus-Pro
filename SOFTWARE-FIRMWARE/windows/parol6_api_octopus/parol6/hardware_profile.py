@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import tempfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,24 +23,28 @@ from scipy.spatial.transform import Rotation
 PROFILE_SCHEMA = "parol6.production-calibration.v1"
 EXPECTED_ROBOT_ID = "PAROL6-MATTJ-001"
 EXPECTED_BOARD = "BTT_OCTOPUS_PRO_V1_1_H723ZE"
-BUNDLED_PROFILE_SHA256 = "60040102597e6a67dcc8f48aa38856046629724aec4b8edb207cb78b3b451553"
+BUNDLED_PROFILE_SHA256 = "6ad5b9741264758bfcf9ed849a8d12ab8f0461631a94343098c5138930df95c6"
 
 # q_urdf = MODEL_SIGN * q_owner + MODEL_ZERO_OFFSET_DEG
 # J1 assumes the owner-selected manual zero is the standard 90-degree standby.
 # J2/J3 use the stock lower switch coordinates. J4/J5/J6 are derived from the
 # official post-latch homing offsets and stock standby coordinates.
+# Owner correction: consolidate the additional 180-degree display rotation in
+# shared geometry so FK, IK, TCP gizmo and meshes agree. The mapped J4 axis has
+# sign -1: adding pi to its former display angle subtracts 180 from its stock
+# model offset (53.4375 -> -126.5625). Physical joint coordinates are unchanged.
 MODEL_SIGN = np.array([1.0, 1.0, 1.0, -1.0, -1.0, -1.0], dtype=np.float64)
 MODEL_ZERO_OFFSET_DEG = np.array(
-    [90.0, -145.0088, 107.866, 143.4375, -125.15625, 90.5625],
+    [90.0, -145.0088, 107.866, -126.5625, -125.15625, 90.5625],
     dtype=np.float64,
 )
 MODEL_MAPPING_STATUS = "derived_pending_physical_pose_validation"
 
-# Owner-selected 80% motion stage: all six joints use 80% of the reviewed
+# Owner-selected 100% motion stage: all six joints use the owner-selected
 # 45 deg/s and 120 deg/s^2 reference envelope. Firmware independently enforces
 # the same absolute per-joint limits.
-COMMISSIONING_MAX_DEG_S = np.full(6, 36.0, dtype=np.float64)
-COMMISSIONING_MAX_DEG_S2 = np.full(6, 96.0, dtype=np.float64)
+COMMISSIONING_MAX_DEG_S = np.full(6, 45.0, dtype=np.float64)
+COMMISSIONING_MAX_DEG_S2 = np.full(6, 120.0, dtype=np.float64)
 
 
 @dataclass(frozen=True)
@@ -68,6 +73,7 @@ class HardwareProfile:
     j1_home_mode_default: str
     j1_auto_home_available: bool
     home_order: tuple[str, ...]
+    home_groups: tuple[tuple[str, ...], ...]
     default_work_pose_deg: tuple[float, ...]
     joints: tuple[JointProfile, ...]
 
@@ -141,9 +147,9 @@ def load_profile(path: Path | None = None) -> HardwareProfile:
     if motion.get("reviewed_full_joint_acceleration_deg_s2") != expected_full_acceleration:
         raise ValueError("reviewed full joint acceleration envelope changed")
     if motion.get("commissioning_joint_velocity_deg_s") != expected_stage_speed:
-        raise ValueError("Commander joint velocity envelope does not match the 80% stage")
+        raise ValueError("Commander joint velocity envelope does not match the selected stage")
     if motion.get("commissioning_joint_acceleration_deg_s2") != expected_stage_acceleration:
-        raise ValueError("Commander joint acceleration envelope does not match the 80% stage")
+        raise ValueError("Commander joint acceleration envelope does not match the selected stage")
     if motion.get("servo42c_recommended_ma") != {"J1": 1600, "J2": 1800}:
         raise ValueError("Servo42C current recommendation changed")
     work_pose = tuple(float(value) for value in motion.get("default_work_pose_deg", []))
@@ -161,6 +167,7 @@ def load_profile(path: Path | None = None) -> HardwareProfile:
         j1_home_mode_default=motion.get("j1_home_mode_default", "MANUAL"),
         j1_auto_home_available=bool(motion.get("j1_auto_home_available", False)),
         home_order=tuple(motion.get("home_order", [])),
+        home_groups=tuple(tuple(group) for group in motion.get("home_groups", [])),
         default_work_pose_deg=work_pose,
         joints=joints,
     )
@@ -186,10 +193,15 @@ def build_mapped_urdf(source_path: str | Path) -> str:
     source = Path(source_path).resolve()
     cache_root = Path(os.getenv("PAROL6_RUNTIME_CACHE", Path.home() / ".cache" / "parol6-waldo"))
     cache_root.mkdir(parents=True, exist_ok=True)
-    target = cache_root / "PAROL6_MATTJ.urdf"
     source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
     profile_hash = hashlib.sha256(PROFILE.path.read_bytes()).hexdigest()
-    marker = f"source={source_hash};profile={profile_hash};mapping=v1"
+    mapping_hash = hashlib.sha256(
+        MODEL_SIGN.tobytes() + MODEL_ZERO_OFFSET_DEG.tobytes()
+    ).hexdigest()
+    marker = f"source={source_hash};profile={profile_hash};mapping=v2:{mapping_hash}"
+    # Different mappings must not overwrite a model in use by another process.
+    cache_key = hashlib.sha256(marker.encode()).hexdigest()[:24]
+    target = cache_root / f"PAROL6_MATTJ_{cache_key}.urdf"
     if target.exists() and marker in target.read_text(encoding="utf-8", errors="ignore"):
         return str(target)
 
@@ -218,5 +230,12 @@ def build_mapped_urdf(source_path: str | Path) -> str:
         axis.set("xyz", " ".join(f"{value * MODEL_SIGN[index]:.12g}" for value in axis_values))
         limit.set("lower", f"{np.deg2rad(PROFILE.joints[index].minimum_deg):.12g}")
         limit.set("upper", f"{np.deg2rad(PROFILE.joints[index].maximum_deg):.12g}")
-    tree.write(target, encoding="utf-8", xml_declaration=True)
+    # The GUI and controller can start simultaneously. Never expose partial XML.
+    with tempfile.NamedTemporaryFile(dir=cache_root, suffix=".urdf", delete=False) as handle:
+        temporary = Path(handle.name)
+    try:
+        tree.write(temporary, encoding="utf-8", xml_declaration=True)
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
     return str(target)

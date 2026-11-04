@@ -24,3 +24,7 @@
 *.png binary
 *.jpg binary
 *.jpeg binary
+
+# Exact bytes define the firmware/host checksum. Preserve them on checkout.
+SOFTWARE-FIRMWARE/config/robot.mattj.calibrated.json -text
+SOFTWARE-FIRMWARE/windows/parol6_api_octopus/parol6/profiles/robot.mattj.calibrated.json -text

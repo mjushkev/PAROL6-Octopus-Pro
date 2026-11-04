@@ -15,6 +15,7 @@ import serial
 
 from parol6.hardware_profile import COMMISSIONING_MAX_DEG_S, PROFILE
 from parol6.protocol.octopus_buffered import (
+    Capability,
     ControllerState,
     ErrorCode,
     Fault,
@@ -40,11 +41,11 @@ logger = logging.getLogger(__name__)
 class OctopusBufferedTransport:
     """Buffered absolute-step transport with fail-closed capability gating."""
 
-    # Prime 120 ms before START, then refill every 40 ms. Waiting for another
-    # full 120 ms batch after motion had started left no timing margin on
-    # Windows and intermittently tripped the firmware's queue-underrun latch.
+    # Prime 120 ms before START, then send each produced sample immediately.
+    # Late/blocked producers still fail closed; never replay an old sample to
+    # conceal a starving stream or extend the independent watchdog deadline.
     BATCH_POINTS = 12
-    REFILL_POINTS = 4
+    REFILL_POINTS = 1  # Once primed, do not withhold another 40 ms of samples.
     PERIOD_US = 10_000
     HANDSHAKE_TIMEOUT_S = 1.0
     HEARTBEAT_INTERVAL_S = 0.1
@@ -80,11 +81,18 @@ class OctopusBufferedTransport:
         self._frame_version = 0
         self._frame_ts = 0.0
         self._last_status: Status | None = None
+        self._status_monotonic = 0.0
         self._last_sent_positions: tuple[int, int, int, int, int, int] | None = None
         self._queue_depth = 0
         self._queue_capacity = 0
         self._profile_crc = crc32c(PROFILE.path.read_bytes())
+        self._capabilities = Capability(0)
         self._last_tx_monotonic = 0.0
+        self._fault_latched = False
+        self._fault_detail = ""
+        self._reference_required = True
+        self._reference_sequence = 0
+        self._boundary_stopped = False
 
     def _next_packet(self, message_type: MessageType, payload: bytes = b"") -> Packet:
         packet = Packet(message_type, self._sequence, payload)
@@ -97,7 +105,10 @@ class OctopusBufferedTransport:
         if self.serial is None or not self.serial.is_open:
             return False
         try:
-            self.serial.write(self._next_packet(message_type, payload).encode())
+            packet = self._next_packet(message_type, payload)
+            if message_type in (MessageType.HOME, MessageType.CLEAR, MessageType.HOLD_STOP, MessageType.STOP):
+                self._reference_sequence = packet.sequence
+            self.serial.write(packet.encode())
             self._last_tx_monotonic = time.monotonic()
             return True
         except (serial.SerialException, OSError) as exc:
@@ -143,12 +154,12 @@ class OctopusBufferedTransport:
                     if response.profile_crc32c != self._profile_crc:
                         raise ProtocolError("firmware owner-profile checksum does not match Commander")
                     self._queue_capacity = response.queue_capacity
+                    self._capabilities = response.capabilities
 
-                    # A firmware fault deliberately survives a USB/host reconnect.
-                    # Start every checksum-gated session by clearing the firmware
-                    # queue and fault latch, then require proof that it is idle.
-                    # CLEAR never enables a motor or starts motion.
-                    clear_packet = self._next_packet(MessageType.CLEAR)
+                    # A reconnect discards queued motion WITHOUT clearing a
+                    # fault or releasing the gravity-loaded motor holds.
+                    clear_packet = self._next_packet(MessageType.HOLD_STOP)
+                    self._reference_sequence = clear_packet.sequence
                     self.serial.write(clear_packet.encode())
                     clear_deadline = time.perf_counter() + self.HANDSHAKE_TIMEOUT_S
                     while time.perf_counter() < clear_deadline:
@@ -168,10 +179,12 @@ class OctopusBufferedTransport:
                             acknowledged, depth, capacity, state = decode_ack(clear_response.payload)
                             if acknowledged != clear_packet.sequence:
                                 continue
-                            if depth != 0 or state != ControllerState.IDLE:
+                            if depth != 0 or state & (ControllerState.RUNNING | ControllerState.ARMED | ControllerState.HOMED):
                                 raise ProtocolError(
-                                    "firmware did not enter disabled idle state after session clear"
+                                    "firmware did not stop and invalidate position on session handoff"
                                 )
+                            self._fault_latched = bool(state & ControllerState.FAULT)
+                            self._fault_detail = "Firmware fault persists across reconnect; Reset then Home required" if self._fault_latched else ""
                             self._queue_depth = depth
                             self._queue_capacity = capacity
                             break
@@ -198,10 +211,20 @@ class OctopusBufferedTransport:
 
     def disconnect(self) -> None:
         self._connected = False
+        self._boundary_stopped = False
+        self._reference_required = True
+        self._reference_sequence = 0
+        self._last_command = int(CommandCode.IDLE)
+        self._last_home_mask = -1
+        self._tick = 0
+        self._frame_ts = 0.0
+        self._latest_payload[:] = bytes(len(self._latest_payload))
         self._pending.clear()
         self._started = False
         self._last_sent_positions = None
         self._last_status = None
+        self._status_monotonic = 0.0
+        self._capabilities = Capability(0)
         self._queue_depth = 0
         self._queue_capacity = 0
         self._last_tx_monotonic = 0.0
@@ -215,6 +238,29 @@ class OctopusBufferedTransport:
 
     def is_connected(self) -> bool:
         return bool(self._connected and self.serial is not None and self.serial.is_open)
+
+    def home_sensor_snapshot(self) -> tuple[int, int, bool] | None:
+        """Return (raw levels, debounced levels, raw-supported) from live P6B1 status.
+
+        This only reads the most recently received controller frame. It never
+        sends a serial command, and drops snapshots that are older than 500 ms.
+        Input 1 occupies the MSB; input 2/J2 is bit 6 (0x40).
+        """
+        status = self._last_status
+        if (
+            not self.is_connected()
+            or status is None
+            or time.monotonic() - self._status_monotonic > 0.5
+        ):
+            return None
+        raw_supported = bool(
+            self._capabilities & Capability.HOME_FAILURE_DIAGNOSTICS
+        )
+        return (
+            status.raw_sensor_bits if raw_supported else 0,
+            status.stable_sensor_bits,
+            raw_supported,
+        )
 
     def auto_reconnect(self) -> bool:
         if self.is_connected() or not self.port:
@@ -252,7 +298,22 @@ class OctopusBufferedTransport:
                 self.priority_stop()
             self._last_command = command
             return True
-        if self._last_command in self.MOTION_COMMANDS and command not in self.MOTION_COMMANDS:
+        if command == int(CommandCode.ENABLE):
+            if self._last_command != command:
+                self._pending.clear()
+                self._started = False
+                self._reference_required = True
+                if not self._write_packet(MessageType.CLEAR):
+                    return False
+            self._last_command = command
+            return self._heartbeat(self._pack_bits(inout_out))
+        if self._fault_latched:
+            self._pending.clear()
+            self._started = False
+            return self._heartbeat(self._pack_bits(inout_out))
+        if self._boundary_stopped:
+            return self._heartbeat(self._pack_bits(inout_out))
+        if command != int(CommandCode.HOME) and self._last_command in self.MOTION_COMMANDS and command not in self.MOTION_COMMANDS:
             if not self._flush_pending():
                 return False
             if self._started and not self._write_packet(MessageType.FINISH):
@@ -261,8 +322,12 @@ class OctopusBufferedTransport:
         if command == int(CommandCode.HOME):
             home_mask = self._pack_bits(affected_joint_out)
             if self._last_command != command or self._last_home_mask != home_mask:
-                self._pending.clear()
-                self._started = False
+                # HOME must not drain a remembered Cartesian target first.
+                # Cancel both queues while preserving hold, then reference.
+                if not self.priority_stop():
+                    return False
+                self._reference_required = True
+                self._latest_payload[36] = 0
                 payload = bytes([home_mask])
                 if not self._write_packet(MessageType.HOME, payload):
                     return False
@@ -271,6 +336,10 @@ class OctopusBufferedTransport:
             return self._heartbeat(self._pack_bits(inout_out))
         if command not in self.MOTION_COMMANDS:
             self._last_command = command
+            return self._heartbeat(self._pack_bits(inout_out))
+
+        if self._reference_required:
+            self._pending.clear()
             return self._heartbeat(self._pack_bits(inout_out))
 
         point = Setpoint(
@@ -350,11 +419,43 @@ class OctopusBufferedTransport:
         )
 
     def priority_stop(self) -> bool:
-        """Drop host and firmware queues and request immediate motor stop."""
+        """Stop pulses, retaining a reference only if firmware proves idle."""
+        return self._halt_ack(MessageType.HOLD_STOP, b"\x01")
+
+    def release_motors(self) -> bool:
+        """Explicit torque release after the controller has been stopped."""
+        return self._halt_ack(MessageType.STOP, b"")
+
+    def reference_is_valid(self) -> bool:
+        return self.is_connected() and not self._reference_required and not self._fault_latched
+
+    def boundary_stop_pending(self) -> bool:
+        return self._boundary_stopped and not self._fault_latched
+
+    def acknowledge_boundary_stop(self) -> bool:
+        """Called only after the host discards the interrupted command stream."""
+        if not self.boundary_stop_pending():
+            return False
+        if not self.priority_stop() or not self.reference_is_valid():
+            self._fault_latched = True
+            self._fault_detail = "Boundary stop acknowledgement failed; position unknown, Reset then Home required"
+            return False
+        self._boundary_stopped = False
+        self._last_sent_positions = self._last_status.positions_steps
+        self._last_command = int(CommandCode.IDLE)
+        return True
+
+    def _halt_ack(self, kind: MessageType, payload: bytes) -> bool:
         self._pending.clear()
         self._started = False
         self._last_command = int(CommandCode.DISABLE)
-        return self._write_packet(MessageType.STOP)
+        self._reference_required = True
+        self._latest_payload[36] = 0
+        self._last_sent_positions = None
+        if not self._write_packet(kind, payload):
+            return False
+        return self._wait_halt_ack(self._reference_sequence, clear_fault=False,
+                                   allow_reference=bool(payload), require_release=kind is MessageType.STOP)
 
     def set_j1_home_mode(self, mode: str) -> bool:
         normalized = mode.strip().upper()
@@ -383,8 +484,13 @@ class OctopusBufferedTransport:
                 elif packet.message_type is MessageType.ERROR:
                     rejected, code, detail = decode_error(packet.payload)
                     logger.error("P6B1 firmware error %s for sequence %d (detail=%d)", code.name, rejected, detail)
-                    if code in (ErrorCode.CAPABILITY_MISMATCH, ErrorCode.FAULT_LATCHED):
-                        self._connected = False
+                    # A controller fault is not a disconnected USB cable.
+                    # Keep telemetry flowing, latch locally and never auto-CLEAR.
+                    self._fault_latched = True
+                    self._fault_detail = f"{code.name} (detail={detail}); position unknown, Reset then Home required"
+                    self._reference_required = True
+                    self._pending.clear()
+                    self._started = False
             return observed
         except (serial.SerialException, OSError, ProtocolError) as exc:
             logger.error("P6B1 serial read failed: %s", exc)
@@ -399,12 +505,55 @@ class OctopusBufferedTransport:
         out[offset + 2] = value & 0xFF
 
     def _publish_status(self, status: Status) -> None:
+        if status.acknowledged_sequence < self._reference_sequence:
+            return  # A pre-stop status must never restore the old homed pose.
+        self._fault_latched |= bool(status.faults or status.state & ControllerState.FAULT)
+        if self._fault_latched:
+            fault_name = (
+                "limit" if status.faults & Fault.LIMIT else
+                "watchdog" if status.faults & Fault.WATCHDOG else
+                "emergency stop" if status.faults & Fault.ESTOP else
+                "controller"
+            )
+            detail = f"Firmware fault {int(status.faults)} ({fault_name})"
+            context = status.home_fault_context
+            if 1 <= context.joint <= 6:
+                joint_index = context.joint - 1
+                joint_profile = PROFILE.joints[joint_index]
+                sensor_mask = 1 << (7 - joint_index)
+                active_high = joint_profile.sensor_active_level.upper() == "HIGH"
+                stable_level_high = bool(status.stable_sensor_bits & sensor_mask)
+                raw_level_high = bool(status.raw_sensor_bits & sensor_mask)
+                stable_active = stable_level_high == active_high
+                raw_active = raw_level_high == active_high
+                stable_text = "active" if stable_active else "inactive"
+                raw_text = "active" if raw_active else "inactive"
+                stage = f"{context.stage}/2" if context.stage else "unknown"
+                detail += (
+                    f"; Home failed on J{context.joint} during "
+                    f"{context.phase_name} (stage {stage}; {context.reason_name}; "
+                    f"switch raw={raw_text}, debounced={stable_text}; "
+                    f"stable input levels=0x{status.stable_sensor_bits:02X}, "
+                    f"raw input levels=0x{status.raw_sensor_bits:02X})"
+                )
+            detail += "; position unknown. Inspect the switch and joint before Reset/Home"
+            self._fault_detail = detail
+            self._reference_required = True
+            self._pending.clear()
+            self._started = False
+        elif status.state & ControllerState.HOMED:
+            self._reference_required = False
+            if status.state & ControllerState.BOUNDARY_STOPPED:
+                self._boundary_stopped = True
+                self._pending.clear()
+                self._started = False
+                self._last_sent_positions = None
         out = self._latest_payload
         for index, value in enumerate(status.positions_steps):
             self._put_i24(out, index * 3, value)
         for index, value in enumerate(status.speeds_steps_s):
             self._put_i24(out, 18 + index * 3, value)
-        out[36] = 0xFC if status.state & ControllerState.HOMED else 0
+        out[36] = 0xFC if status.state & ControllerState.HOMED and not self._reference_required else 0
         # The stock 52-byte frame uses this byte for [IN1, IN2, OUT1, OUT2,
         # ESTOP, reserved...], not for the six joint home sensors. Copying
         # sensor_bits here made J5 (axis index 4) masquerade as the physical
@@ -420,10 +569,63 @@ class OctopusBufferedTransport:
         for index in range(42, 52):
             out[index] = 0
         self._last_status = status
+        self._status_monotonic = time.monotonic()
         self._frame_version += 1
         self._frame_ts = time.time()
 
     def get_latest_frame_view(self) -> tuple[memoryview | None, int, float]:
-        if self._frame_version == 0:
+        if self._last_status is None:
             return None, 0, 0.0
         return self._latest_view, self._frame_version, self._frame_ts
+
+    def home_requires_reference(self) -> bool:
+        """Physical HOME is always sensor referencing, never a pose-return move."""
+        return True
+
+    def fault_reason(self) -> str | None:
+        return self._fault_detail if self._fault_latched else None
+
+    def clear_fault(self) -> bool:
+        """Clear faults; retain only a still-valid stationary firmware reference."""
+        self._pending.clear()
+        self._started = False
+        self._reference_required = True
+        self._last_sent_positions = None
+        self._latest_payload[36] = 0
+        if not self._write_packet(MessageType.CLEAR, b"\x01"):
+            return False
+        acknowledged = self._wait_halt_ack(self._reference_sequence, clear_fault=True, allow_reference=True)
+        if acknowledged:
+            self._last_command = int(CommandCode.ENABLE)
+        return acknowledged
+
+    def _wait_halt_ack(self, expected_sequence: int, *, clear_fault: bool,
+                       allow_reference: bool, require_release: bool = False) -> bool:
+        deadline = time.monotonic() + self.HANDSHAKE_TIMEOUT_S
+        while self.serial is not None and time.monotonic() < deadline:
+            chunk = self.serial.read(4096)
+            for packet in self._decoder.feed(chunk):
+                if packet.message_type is MessageType.ACK:
+                    sequence, depth, capacity, state = decode_ack(packet.payload)
+                    if sequence != expected_sequence:
+                        continue
+                    if depth or state & (ControllerState.RUNNING | ControllerState.ARMED):
+                        return False
+                    if clear_fault and state & ControllerState.FAULT:
+                        return False
+                    if require_release and state & (ControllerState.MOTORS_ENABLED | ControllerState.HOMED):
+                        return False
+                    self._queue_depth, self._queue_capacity = depth, capacity
+                    if clear_fault:
+                        self._fault_latched = False
+                        self._fault_detail = ""
+                    self._reference_required = not (
+                        allow_reference and not self._fault_latched and
+                        not state & ControllerState.FAULT and state & ControllerState.HOMED)
+                    self._latest_payload[36] = 0 if self._reference_required else 0xFC
+                    return True
+                elif packet.message_type is MessageType.ERROR:
+                    sequence, _, _ = decode_error(packet.payload)
+                    if sequence == expected_sequence:
+                        return False
+        return False

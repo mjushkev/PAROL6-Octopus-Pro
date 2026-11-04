@@ -7,6 +7,8 @@ from typing import Callable, Sequence
 
 from waldo_commander.common.theme import SceneColors
 
+MODEL_SILVER_COLOR = "#c0c7ce"
+
 
 class RobotAppearanceMode(Enum):
     """Robot visual appearance modes.
@@ -115,6 +117,9 @@ class UrdfSceneConfig:
 
     deg_to_rad: bool = True
     """Whether to convert angles from degrees to radians."""
+
+    visual_joint_offsets_rad: dict[str, float] = field(default_factory=dict)
+    """Render-only rotations; never modify IK/FK or controller joint angles."""
 
     angle_signs: list[int] = field(default_factory=lambda: [1, 1, 1, 1, 1, 1])
     """Sign corrections for each joint angle."""

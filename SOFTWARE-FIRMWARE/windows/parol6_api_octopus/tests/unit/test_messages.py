@@ -160,6 +160,9 @@ class TestPackUnpack:
             cart_en_trf,
             tool_status=tool_status,
             tcp_speed=55.5,
+            home_sensor_bits=0x4040,
+            home_sensor_valid=True,
+            home_sensor_raw_available=True,
         )
 
         buf = StatusBuffer()
@@ -175,6 +178,9 @@ class TestPackUnpack:
         assert ts.positions == (0.5,)
         assert ts.channels == (1.2, 3.4)
         assert buf.tcp_speed == pytest.approx(55.5)
+        assert buf.home_sensor_bits == 0x4040
+        assert buf.home_sensor_valid is True
+        assert buf.home_sensor_raw_available is True
 
     def test_invalid_data_raises(self):
         with pytest.raises(msgspec.ValidationError):

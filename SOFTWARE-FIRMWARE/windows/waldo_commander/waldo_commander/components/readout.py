@@ -7,12 +7,18 @@ from enum import Enum
 from pathlib import Path
 
 from nicegui import ui
+from parol6.hardware_profile import PROFILE
 
 import waldoctl
-from waldoctl import ActionStatus
+from waldoctl import ActionState, ActionStatus
 
 from waldo_commander.common.theme import IO_COLOR_OFF, IO_COLOR_ON
-from waldo_commander.state import ui_state
+from waldo_commander.services.motion_indicator import (
+    MotionIndicatorState,
+    derive_motion_indicator_state,
+)
+from waldo_commander.services.programs import is_any_program_running
+from waldo_commander.state import robot_state, ui_state
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +48,12 @@ _CHIP_COLORS = {
     RobotFace.HAPPY: "var(--color-emerald-400)",
     RobotFace.NEUTRAL: "var(--color-gray-400)",
     RobotFace.SAD: "var(--color-red-400)",
+}
+_MOTION_STATE_COLORS = {
+    MotionIndicatorState.POSITION_UNKNOWN: "red-8",
+    MotionIndicatorState.HOMED: "blue-grey-7",
+    MotionIndicatorState.READY: "green-7",
+    MotionIndicatorState.EXECUTING_PROGRAM: "amber-9",
 }
 
 
@@ -130,6 +142,7 @@ class ReadoutPanel:
         self._tool_label: ui.label | None = None
         self._tool_separator: ui.label | None = None
         self._io_chips: list[ui.chip] = []
+        self._motion_state_badge: ui.badge | None = None
 
         # Action log elements
         self._action_scroll_area: ui.scroll_area | None = None
@@ -141,6 +154,7 @@ class ReadoutPanel:
         self._last_tool_key: str | None = None
         self._last_io_inputs: list[int] | None = None
         self._last_io_outputs: list[int] | None = None
+        self._last_motion_state: MotionIndicatorState | None = None
 
     def update_conn_io(self) -> None:
         """Update connection face and IO status. Called from status consumer."""
@@ -208,6 +222,33 @@ class ReadoutPanel:
                     if i < len(all_vals):
                         color = IO_COLOR_ON if all_vals[i] else IO_COLOR_OFF
                         chip.props(f"color={color}")
+
+        self._update_motion_state_badge()
+
+    def _update_motion_state_badge(self) -> None:
+        """Refresh the small Home / Cartesian-ready state indicator."""
+        badge = self._motion_state_badge
+        if badge is None:
+            return
+
+        status = waldoctl.commander.status
+        state = derive_motion_indicator_state(
+            available=status.connected or status.simulator_active,
+            homed=robot_state.homed,
+            last_status_time=status.last_update,
+            program_executing=is_any_program_running(),
+            action_executing=status.action.state == ActionState.EXECUTING,
+            joint_angles_deg=status.joints.angles.deg,
+            joint_speeds_deg_s=robot_state.speeds,
+            ready_pose_deg=PROFILE.default_work_pose_deg,
+        )
+        if state == self._last_motion_state:
+            return
+
+        self._last_motion_state = state
+        badge.set_text(state.value)
+        badge.props(f"color={_MOTION_STATE_COLORS[state]} text-color=white")
+        badge.update()
 
     def update_action_log(self) -> None:
         """Rebuild the action log scroll area from ``commander.status.action``.
@@ -285,6 +326,16 @@ class ReadoutPanel:
                             .classes("text-lg font-medium ml-2")
                             .style("text-shadow: 0 1px 1px rgba(0,0,0,0.4);")
                         )
+                    self._motion_state_badge = (
+                        ui.badge("Position Unknown", color="red-8", text_color="white")
+                        .props("dense")
+                        .classes("text-xs font-semibold")
+                        .mark("motion-state-indicator")
+                    )
+                    self._motion_state_badge.tooltip(
+                        "Ready means the robot is stopped at the configured "
+                        "Cartesian-ready pose."
+                    )
                     self._tool_separator = (
                         ui.label("\u00b7")
                         .classes("text-2xl font-bold")

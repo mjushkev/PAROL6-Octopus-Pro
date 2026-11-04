@@ -10,8 +10,11 @@ __pycache__/
 htmlcov/
 test-results.xml
 .venv/
+.venv-build/
 venv/
 *.egg-info/
+*.nbc
+*.nbi
 
 # PlatformIO and compiled firmware
 .pio/

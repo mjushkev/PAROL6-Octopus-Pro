@@ -713,7 +713,33 @@ class AsyncRobotClient(_RobotClientABC):
         Returns:
             1 if acknowledged, 0 on failure.
         """
-        return await self._send(EstopCmd())
+        return await self._send_priority_stop(EstopCmd())
+
+    async def release_motors(self) -> int:
+        """Explicit supported-arm torque release; invalidates the home reference."""
+        return await self._send_priority_stop(EstopCmd(release_motors=True))
+
+    async def _send_priority_stop(self, command: EstopCmd) -> int:
+        # Separate endpoint: never wait behind a jog/query's request lock and
+        # never let a stop ACK satisfy an unrelated motion request.
+        queue: asyncio.Queue = asyncio.Queue(maxsize=16)
+        transport, _ = await asyncio.get_running_loop().create_datagram_endpoint(
+            lambda: _UDPClientProtocol(queue), remote_addr=(self.host, self.port))
+        try:
+            transport.sendto(encode_command(command))
+            deadline = time.monotonic() + self.timeout
+            while time.monotonic() < deadline:
+                data, _ = await asyncio.wait_for(queue.get(), max(0.001, deadline - time.monotonic()))
+                response = decode_message(data)
+                if isinstance(response, OkMsg):
+                    return 1
+                if isinstance(response, ErrorMsg):
+                    raise MotionError(RobotError.from_wire(response.message))
+            return 0
+        except TimeoutError:
+            return 0
+        finally:
+            transport.close()
 
     async def reset(self) -> int:
         """Clear a latched protective stop, re-enabling motion.
@@ -940,6 +966,9 @@ class AsyncRobotClient(_RobotClientABC):
         The offset shifts the effective TCP point in the tool's local frame.
         Subsequent motion (especially TRF relative moves) will use the new TCP.
         Call with (0, 0, 0) to reset. Changing tools resets the offset.
+
+        Returns the queued command index (or -1 on acceptance timeout).
+        Wait for that index before querying the applied offset or TCP pose.
 
         Category: Configuration
 
