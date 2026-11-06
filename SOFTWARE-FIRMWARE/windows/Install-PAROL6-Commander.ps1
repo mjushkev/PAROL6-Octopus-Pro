@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-    [string]$Python = ""
+    [string]$Python = "",
+    [string]$RuntimeRoot = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -8,7 +9,7 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 $apiRoot = Join-Path $PSScriptRoot "parol6_api_octopus"
 $commanderRoot = Join-Path $PSScriptRoot "waldo_commander"
 $niceguiPatch = Join-Path $PSScriptRoot "runtime_patches\patch_nicegui_scene.py"
-$runtimeRoot = Join-Path $env:USERPROFILE ".cache\parol6-waldo"
+if (-not $RuntimeRoot) { $RuntimeRoot = Join-Path $env:USERPROFILE ".cache\parol6-waldo" }
 $venvPython = Join-Path $runtimeRoot ".venv\Scripts\python.exe"
 
 function Resolve-Python {
@@ -36,23 +37,23 @@ if (-not (Test-Path -LiteralPath $venvPython)) {
     if ($LASTEXITCODE -ne 0) { throw "Could not create the Commander runtime." }
 }
 
-& $venvPython -m pip install --disable-pip-version-check --upgrade pip
-if ($LASTEXITCODE -ne 0) { throw "Could not update the package installer." }
-& $venvPython -m pip install --disable-pip-version-check --upgrade (Join-Path $apiRoot "vendor\toppra-pure")
-if ($LASTEXITCODE -ne 0) { throw "Could not install the portable motion-planning dependency." }
-& $venvPython -m pip install --disable-pip-version-check --upgrade --force-reinstall --no-deps (Join-Path $apiRoot "vendor\pinokin-pure")
-if ($LASTEXITCODE -ne 0) { throw "Could not install the portable kinematics dependency." }
-& $venvPython -m pip install --disable-pip-version-check --editable $apiRoot
-if ($LASTEXITCODE -ne 0) { throw "Could not install the Octopus PAROL6 backend." }
-& $venvPython -m pip install --disable-pip-version-check --editable $commanderRoot
-if ($LASTEXITCODE -ne 0) { throw "Could not install Waldo Commander." }
+$constraints = Join-Path $PSScriptRoot "runtime-constraints.txt"
+# Resolve all local packages together so pip cannot replace portable Pinokin
+# with a direct-URL native wheel during a later editable install.
+& $venvPython -m pip install --disable-pip-version-check --constraint $constraints `
+    (Join-Path $apiRoot "vendor\toppra-pure") `
+    (Join-Path $apiRoot "vendor\pinokin-pure") `
+    --editable $apiRoot --editable $commanderRoot
+if ($LASTEXITCODE -ne 0) { throw "Could not resolve the pinned portable Commander runtime." }
+& $venvPython -m pip check
+if ($LASTEXITCODE -ne 0) { throw "Commander dependency consistency check failed." }
 & $venvPython $niceguiPatch
 if ($LASTEXITCODE -ne 0) { throw "Could not patch the pinned NiceGUI TransformControls runtime." }
 
 $profile = Join-Path $projectRoot "config\robot.mattj.calibrated.json"
 $env:PAROL6_COLLISION_CHECK = "0"
 $env:PAROL6_HARDWARE_PROFILE = $profile
-& $venvPython -c "from parol6.hardware_profile import PROFILE; from parol6.robot import Robot; r=Robot(); assert r.name == PROFILE.robot_id; print(f'Installed {r.name}')"
+& $venvPython -c "import pinokin; assert 'site-packages' in pinokin.__file__; from parol6.hardware_profile import PROFILE; from parol6.robot import Robot; r=Robot(); assert r.name == PROFILE.robot_id; print(f'Installed {r.name}')"
 if ($LASTEXITCODE -ne 0) { throw "Commander self-check failed." }
 
 Write-Host "PAROL6 Commander is installed."

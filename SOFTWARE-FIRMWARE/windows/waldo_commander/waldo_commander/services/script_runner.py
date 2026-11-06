@@ -6,7 +6,8 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Callable, TypedDict
+from typing import Callable, TypedDict, NotRequired
+from .windows_process_job import create_process_job, ProcessJob
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +28,7 @@ class ScriptProcessHandle(TypedDict):
     stdout_task: asyncio.Task
     stderr_task: asyncio.Task
     start_ts: float
+    job: NotRequired[ProcessJob | None]
 
 
 async def _stream_output(
@@ -113,7 +115,25 @@ async def run_script(
     if sys.platform != "win32":
         kwargs["start_new_session"] = True
 
-    proc = await asyncio.create_subprocess_exec(*exec_args, **kwargs)
+    job = create_process_job()
+    try:
+        proc = await asyncio.create_subprocess_exec(*exec_args, **kwargs)
+        if job is not None:
+            try:
+                job.assign(proc.pid)
+            except Exception:
+                # Do not leave an unowned producer if job assignment fails.
+                killer = await asyncio.create_subprocess_exec(
+                    "taskkill", "/PID", str(proc.pid), "/T", "/F",
+                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+                    creationflags=0x08000000)
+                await asyncio.wait_for(killer.wait(), 5.0)
+                await asyncio.wait_for(proc.wait(), 5.0)
+                raise
+    except BaseException:
+        if job is not None:
+            job.close()
+        raise
 
     if proc.stdout:
         stdout_task = asyncio.create_task(_stream_output(proc.stdout, on_stdout))
@@ -130,6 +150,7 @@ async def run_script(
         "stdout_task": stdout_task,
         "stderr_task": stderr_task,
         "start_ts": time.time(),
+        "job": job,
     }
 
     logger.info("Started script process: %s (PID: %s)", cfg["filename"], proc.pid)
@@ -146,8 +167,18 @@ async def stop_script(handle: ScriptProcessHandle, timeout: float = 2.0) -> None
     """
     proc = handle["proc"]
 
+    job = handle.get("job")
+    if job is not None:
+        # The parent may already be dead; the kernel job still owns descendants.
+        await job.stop(timeout)
+        await asyncio.wait_for(proc.wait(), timeout=timeout)
+        job.close()
+        handle["job"] = None
     if proc.returncode is not None:
-        logger.debug("Script process already terminated (code: %s)", proc.returncode)
+        for task in (handle["stdout_task"], handle["stderr_task"]):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(handle["stdout_task"], handle["stderr_task"], return_exceptions=True)
         return
 
     try:
@@ -161,7 +192,16 @@ async def stop_script(handle: ScriptProcessHandle, timeout: float = 2.0) -> None
                 # Process group gone; fall back to the lone process.
                 proc.terminate()
         else:
-            proc.terminate()
+            # The venv launcher can own a separate Python interpreter on Windows.
+            # Terminating only its PID leaves the motion-producing child alive.
+            killer = await asyncio.create_subprocess_exec(
+                "taskkill", "/PID", str(proc.pid), "/T", "/F",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                creationflags=0x08000000,
+            )
+            _, error = await asyncio.wait_for(killer.communicate(), timeout=5.0)
+            if killer.returncode and proc.returncode is None:
+                raise RuntimeError(error.decode(errors="replace"))
 
         try:
             await asyncio.wait_for(proc.wait(), timeout=timeout)
@@ -183,8 +223,9 @@ async def stop_script(handle: ScriptProcessHandle, timeout: float = 2.0) -> None
     except ProcessLookupError:
         # Process already dead.
         pass
-    except Exception as e:
-        logger.error("Error stopping script process: %s", e)
+    except Exception:
+        logger.exception("Error stopping script process")
+        raise
 
     for task in [handle["stdout_task"], handle["stderr_task"]]:
         if not task.done():

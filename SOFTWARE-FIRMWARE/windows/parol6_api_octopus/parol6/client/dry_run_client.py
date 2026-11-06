@@ -260,6 +260,7 @@ class DryRunRobotClient:
             self._active_tool_key = params.tool_name.strip().upper()
             self._active_variant_key = params.variant_key
             self._tcp_offset_m = (0.0, 0.0, 0.0)
+            self._state.set_tool(self._active_tool_key, self._active_variant_key)
         if isinstance(params, SetTcpOffsetCmd):
             self._tcp_offset_m = (
                 params.x / 1000.0,

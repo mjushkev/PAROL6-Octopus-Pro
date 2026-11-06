@@ -48,13 +48,14 @@ enum Capability : std::uint32_t {
   timed_sample_playback = 1U << 10U,
   home_failure_diagnostics = 1U << 11U,
   boundary_stop_retention = 1U << 12U,
+  effective_calibration = 1U << 13U,
 };
 
 constexpr std::uint32_t kRequiredCapabilities =
     buffered_absolute_steps | crc32c | priority_stop | queue_watchdog |
     owner_profile | j1_manual_auto_home | graceful_finish_hold |
     active_home_direction_guard | gravity_hold_recovery | idle_reference_retention |
-    timed_sample_playback | boundary_stop_retention;
+    timed_sample_playback | boundary_stop_retention | effective_calibration;
 
 enum ControllerState : std::uint32_t {
   idle = 1U << 0U,

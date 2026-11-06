@@ -48,7 +48,7 @@ async def move_j(
     wait: bool = False,
 ) -> int:
     """Joint-space move to ``angles`` (degrees). Returns the command index."""
-    require_actuation(f"move joints to {angles}°")
+    require_actuation(f"move joints to {angles}°", angles=angles, speed=speed, accel=accel, wait=wait)
     return _dispatched(
         await waldoctl.commander.client.move_j(
             angles, speed=speed, accel=accel, wait=wait
@@ -66,7 +66,7 @@ async def move_l(
     wait: bool = False,
 ) -> int:
     """Linear Cartesian move to ``pose = [x,y,z,rx,ry,rz]`` (mm, deg)."""
-    require_actuation(f"linear move to {pose}")
+    require_actuation(f"linear move to {pose}", pose=pose, frame=frame, speed=speed, accel=accel, wait=wait)
     return _dispatched(
         await waldoctl.commander.client.move_l(
             pose, frame=frame, speed=speed, accel=accel, wait=wait
@@ -79,14 +79,14 @@ async def move_l(
 async def home(wait: bool = False) -> int:
     """Move to the robot's home position (runs the full homing/referencing
     sequence first if the robot is unhomed)."""
-    require_actuation("move to home position")
+    require_actuation("move to home position", wait=wait)
     return _dispatched(await waldoctl.commander.client.home(wait=wait), "home")
 
 
 @mcp.tool(name="motion.jog_j")
 async def jog_j(joint: int, speed: float, duration: float = 0.1) -> int:
     """Velocity jog one joint for ``duration`` seconds."""
-    require_actuation(f"jog joint {joint} at speed {speed}")
+    require_actuation(f"jog joint {joint} at speed {speed}", joint=joint, speed=speed, duration=duration)
     return _dispatched(
         await waldoctl.commander.client.jog_j(joint, speed, duration), "jog_j"
     )
@@ -100,7 +100,7 @@ async def jog_l(
     duration: float = 0.1,
 ) -> int:
     """Velocity jog one Cartesian axis for ``duration`` seconds."""
-    require_actuation(f"jog {frame} {axis} at speed {speed}")
+    require_actuation(f"jog {frame} {axis} at speed {speed}", frame=frame, axis=axis, speed=speed, duration=duration)
     return _dispatched(
         await waldoctl.commander.client.jog_l(frame, axis, speed, duration), "jog_l"
     )

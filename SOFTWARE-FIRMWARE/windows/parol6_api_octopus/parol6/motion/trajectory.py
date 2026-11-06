@@ -577,8 +577,10 @@ class TrajectoryBuilder:
             return Trajectory(steps=steps, duration=duration)
 
         except Exception as e:
-            logger.warning("TOPPRA failed: %s. Falling back to LINEAR profile.", e)
-            return self._build_simple_trajectory()
+            # Linear interpolation starts at nonzero velocity and cannot
+            # satisfy the rest-to-motion acceleration contract. Do not send
+            # a substitute trajectory after the constrained planner fails.
+            raise RuntimeError(f"Constrained trajectory planning failed: {e}") from e
 
     def _build_simple_trajectory(self) -> Trajectory:
         """

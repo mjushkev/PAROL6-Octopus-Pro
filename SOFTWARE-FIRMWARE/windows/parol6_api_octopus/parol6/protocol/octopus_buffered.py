@@ -22,7 +22,7 @@ _HEADER = struct.Struct("<4sBBHIH")
 _CRC = struct.Struct("<I")
 _SETPOINT = struct.Struct("<6i6I HBB")
 _BATCH_HEADER = struct.Struct("<IHH")
-_HELLO = struct.Struct("<IHHI")
+_HELLO = struct.Struct("<IHHII")
 _STATUS = struct.Struct("<IHHII6i6iHH")
 _ACK = struct.Struct("<IHHI")
 _ERROR = struct.Struct("<IHH")
@@ -59,6 +59,7 @@ class Capability(IntFlag):
     TIMED_SAMPLE_PLAYBACK = 1 << 10
     HOME_FAILURE_DIAGNOSTICS = 1 << 11
     BOUNDARY_STOP_RETENTION = 1 << 12
+    EFFECTIVE_CALIBRATION = 1 << 13
 
 
 REQUIRED_CAPABILITIES = (
@@ -74,6 +75,7 @@ REQUIRED_CAPABILITIES = (
     | Capability.IDLE_REFERENCE_RETENTION
     | Capability.TIMED_SAMPLE_PLAYBACK
     | Capability.BOUNDARY_STOP_RETENTION
+    | Capability.EFFECTIVE_CALIBRATION
 )
 
 
@@ -337,16 +339,17 @@ class Hello:
     queue_capacity: int
     watchdog_ms: int
     profile_crc32c: int
+    calibration_crc32c: int = 0
 
     def encode(self) -> bytes:
-        return _HELLO.pack(int(self.capabilities), self.queue_capacity, self.watchdog_ms, self.profile_crc32c)
+        return _HELLO.pack(int(self.capabilities), self.queue_capacity, self.watchdog_ms, self.profile_crc32c, self.calibration_crc32c)
 
     @classmethod
     def decode(cls, payload: bytes | bytearray | memoryview) -> "Hello":
         if len(payload) != _HELLO.size:
             raise ProtocolError("invalid HELLO payload")
-        capabilities, capacity, watchdog_ms, profile_crc = _HELLO.unpack(payload)
-        return cls(Capability(capabilities), capacity, watchdog_ms, profile_crc)
+        capabilities, capacity, watchdog_ms, profile_crc, calibration_crc = _HELLO.unpack(payload)
+        return cls(Capability(capabilities), capacity, watchdog_ms, profile_crc, calibration_crc)
 
 
 @dataclass(frozen=True)
@@ -420,3 +423,24 @@ def decode_error(payload: bytes | bytearray | memoryview) -> tuple[int, ErrorCod
 
 def make_batch(start_tick: int, period_us: int, points: Iterable[Setpoint]) -> SetpointBatch:
     return SetpointBatch(start_tick, period_us, tuple(points))
+
+
+def calibration_fingerprint(joints: list[dict]) -> int:
+    """CRC of effective limits, pulse scales and direction/polarity flags.
+
+    Six ordered records: signed millidegree min/max, uint16 pulses/degree,
+    uint8 flags, little endian without padding. Flash sequence/reserved bytes
+    deliberately excluded; no calibration is written by this check.
+    """
+    if len(joints) != 6:
+        raise ValueError("Expected six calibration records")
+    payload = bytearray()
+    for joint in joints:
+        flags = 1 | 16 | 32
+        flags |= 2 if joint["home_raw"] == "+" else 0
+        flags |= 4 if joint["positive_raw"] == "+" else 0
+        flags |= 8 if joint["sensor_active_level"] == "HIGH" else 0
+        payload.extend(struct.pack("<iiHB", round(joint["minimum_deg"] * 1000),
+                                   round(joint["maximum_deg"] * 1000),
+                                   joint["pulses_per_degree"], flags))
+    return crc32c(payload)

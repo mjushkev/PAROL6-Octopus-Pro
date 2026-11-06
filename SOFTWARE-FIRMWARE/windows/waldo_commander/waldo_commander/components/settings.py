@@ -450,7 +450,8 @@ class SettingsContent:
         async def _apply_port():
             port_val = port_select_ref.value or ""
             try:
-                await self.client.connect_hardware(port_val)
+                if not await self.client.connect_hardware(port_val):
+                    raise RuntimeError("Controller did not confirm the port connection")
             except Exception as exc:
                 logger.warning("connect_hardware(%s) failed: %s", port_val, exc)
                 ui.notify(f"Port change failed: {exc}", color="negative")

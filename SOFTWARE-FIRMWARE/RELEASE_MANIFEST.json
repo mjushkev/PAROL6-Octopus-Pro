@@ -1,18 +1,18 @@
 {
   "schema": "parol6.project-state.v2",
-  "as_of": "2026-11-04",
+  "as_of": "2026-11-06",
   "release_ready": false,
-  "current_source": "1.0.0-commander-rc23",
+  "current_source": "1.0.0-commander-rc24",
   "board": "BTT_OCTOPUS_PRO_V1_1_H723ZE",
   "owner_profile_crc32c": "0x9B106D49",
   "owner_profile_sha256": "6ad5b9741264758bfcf9ed849a8d12ab8f0461631a94343098c5138930df95c6",
   "current_artifact": {
-    "path": "dist/commander-1.0.0-rc23/firmware.bin",
-    "size_bytes": 64460,
-    "sha256": "70070465764447ffdd93324d7bd4f0c0e6e460be10943ff684e2446cb9928252",
+    "path": "dist/commander-1.0.0-rc24/firmware.bin",
+    "size_bytes": 64588,
+    "sha256": "9c01361ef8785df1d9214d7a7e56d38f8b352be2bf6bbe42af0bd9e060ecd023",
     "tracked_in_git": false,
     "build_verified": true,
-    "sd_readback_verified": true,
+    "sd_readback_verified": false,
     "installation_verified": false,
     "physical_validation": "pending"
   },
@@ -21,7 +21,7 @@
     "backend": "windows/parol6_api_octopus",
     "launcher": "windows/Start-PAROL6-Commander.ps1",
     "default_com_port": "COM4",
-    "required_capability": "BOUNDARY_STOP_RETENTION"
+    "required_capability": "EFFECTIVE_CALIBRATION"
   },
   "known_limits": {
     "joint_velocity_deg_s": 45,
@@ -91,5 +91,21 @@
     "Historical artifact paths are local/recovery records, not bundled binaries.",
     "Staging is not installation evidence. See docs/CURRENT_BUILD.md in repository root.",
     "Historical release readiness gates are superseded by the owner scope in PROJECT_ACCEPTANCE.md."
-  ]
+  ],
+  "effective_calibration_crc32c": "0x35C6EEA7",
+  "rollback_pair": {
+    "source_tag": "pre-audit-20261106",
+    "host_commit": "3a692b493b45ccb6fc31bd67765d24041d21ed2c",
+    "firmware": {
+      "path": "dist/commander-1.0.0-rc23/firmware.bin",
+      "size_bytes": 64460,
+      "sha256": "70070465764447ffdd93324d7bd4f0c0e6e460be10943ff684e2446cb9928252",
+      "tracked_in_git": false,
+      "build_verified": true,
+      "sd_readback_verified": true,
+      "installation_verified": false,
+      "physical_validation": "pending"
+    },
+    "installation_verified": false
+  }
 }

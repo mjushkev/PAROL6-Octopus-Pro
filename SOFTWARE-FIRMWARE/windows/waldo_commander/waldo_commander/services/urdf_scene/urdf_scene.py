@@ -176,9 +176,7 @@ def _segment_fingerprint(
         neighbor_valid.append(before >= 0 and before < n and segments[before].is_valid)
         neighbor_valid.append(after >= 0 and after < n and segments[after].is_valid)
     return (
-        tuple(pts[0]) if pts else (),
-        tuple(pts[-1]) if pts else (),
-        len(pts),
+        tuple(tuple(point) for point in pts),
         seg.color,
         seg.is_dashed,
         seg.show_arrows,
@@ -194,7 +192,7 @@ def _tool_action_fingerprint(action) -> tuple:
         action.target_positions,
         action.start_positions,
         tuple(tuple(sorted(m.items())) for m in action.motions),
-        len(action.tcp_path or []),
+        tuple(tuple(point) for point in (action.tcp_path or [])),
     )
 
 

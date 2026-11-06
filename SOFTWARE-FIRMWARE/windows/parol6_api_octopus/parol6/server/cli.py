@@ -16,7 +16,7 @@ def main() -> int:
     """Main entry point for the controller."""
     # Parse arguments first to get logging level
     parser = argparse.ArgumentParser(description="PAROL6 Robot Controller")
-    parser.add_argument("--host", default="0.0.0.0", help="UDP host address")
+    parser.add_argument("--host", default="127.0.0.1", help="UDP host address")
     parser.add_argument("--port", type=int, default=5001, help="UDP port")
     parser.add_argument("--serial", help="Serial port (e.g., /dev/ttyUSB0 or COM3)")
     parser.add_argument("--baudrate", type=int, default=3000000, help="Serial baudrate")

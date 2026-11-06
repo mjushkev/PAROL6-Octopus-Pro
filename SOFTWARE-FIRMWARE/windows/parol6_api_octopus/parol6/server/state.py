@@ -411,13 +411,14 @@ class ControllerState:
 
         Resets TCP offset to zero (changing tools invalidates any prior offset).
         """
-        if tool_name != self._current_tool or variant_key != self._current_tool_variant:
-            self._current_tool = tool_name
-            self._current_tool_variant = variant_key
-            self._tcp_offset_m = (0.0, 0.0, 0.0)
-            PAROL6_ROBOT.apply_tool(tool_name, variant_key=variant_key)
-            label = f"{tool_name}:{variant_key}" if variant_key else tool_name
-            logger.info(f"Tool changed to {label}")
+        # Selection resets the TCP even when reselecting the same tool,
+        # matching the planner and dry-run contract.
+        PAROL6_ROBOT.apply_tool(tool_name, variant_key=variant_key)
+        self._current_tool = tool_name
+        self._current_tool_variant = variant_key
+        self._tcp_offset_m = (0.0, 0.0, 0.0)
+        label = f"{tool_name}:{variant_key}" if variant_key else tool_name
+        logger.info(f"Tool selected: {label}; TCP offset reset")
 
     def set_shapes(self, shapes: list) -> None:
         """Apply the program-layer shapes (waldoctl ``Shape`` list) to the

@@ -1,6 +1,6 @@
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, AsyncMock
 import pytest
 import numpy as np
 
@@ -11,8 +11,8 @@ async def test_failed_preview_records_attempt_and_does_not_retry(monkeypatch):
     tab = SimpleNamespace(id='test', dry_run=SimpleNamespace(last_sim_joints_deg=None,
           playback=SimpleNamespace(is_active=False), tool_selections=[]), log=[])
     programs = SimpleNamespace(active=tab, active_id='test', get=lambda key: tab)
-    status = SimpleNamespace(editing_mode=False, joints=SimpleNamespace(angles=SimpleNamespace(deg=np.zeros(6))))
-    monkeypatch.setattr(mod, 'waldoctl', SimpleNamespace(commander=SimpleNamespace(programs=programs,status=status)))
+    status = SimpleNamespace(tool=SimpleNamespace(key='NONE',variant_key=''), editing_mode=False, joints=SimpleNamespace(angles=SimpleNamespace(deg=np.zeros(6))))
+    monkeypatch.setattr(mod, 'waldoctl', SimpleNamespace(commander=SimpleNamespace(programs=programs,status=status,client=SimpleNamespace(tcp_offset=AsyncMock(return_value=[0,0,0])))))
     textarea=SimpleNamespace(value='broken source')
     monkeypatch.setattr(mod, 'ui_state', SimpleNamespace(textareas_by_tab={'test':textarea},active_textarea=textarea,active_robot=SimpleNamespace(joints=SimpleNamespace(count=6))))
     monkeypatch.setattr(mod, 'robot_state', SimpleNamespace(homed=False, speeds=np.zeros(6)))
@@ -26,17 +26,17 @@ async def test_failed_preview_records_attempt_and_does_not_retry(monkeypatch):
     monkeypatch.setattr(mod,'log_panel',Mock())
     await engine.run_simulation('test')
     engine.schedule_debounced_simulation=Mock()
-    for _ in range(10): engine.check_position_changed()
+    for _ in range(10): await engine.check_position_changed()
     engine.schedule_debounced_simulation.assert_not_called()
     status.joints.angles.deg[:] = 10
-    engine.check_position_changed()
+    await engine.check_position_changed()
     engine.schedule_debounced_simulation.assert_not_called()
     mod.robot_state.homed=True
     mod.robot_state.speeds[:] = 1
-    engine.check_position_changed()
+    await engine.check_position_changed()
     engine.schedule_debounced_simulation.assert_not_called()
     mod.robot_state.speeds[:] = 0
-    engine.check_position_changed()
+    await engine.check_position_changed()
     engine.schedule_debounced_simulation.assert_called_once()
 
 @pytest.mark.asyncio

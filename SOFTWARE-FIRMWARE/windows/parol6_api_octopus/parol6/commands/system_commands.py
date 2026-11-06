@@ -145,7 +145,6 @@ class SimulatorCommand(SystemCommand[SimulatorCmd]):
 
     def execute_step(self, state: ControllerState) -> ExecutionStatusCode:
         """Toggle the env var; controller picks it up and reinitializes transport."""
-        os.environ["PAROL6_FAKE_SERIAL"] = "1" if self.p.on else "0"
         logger.info(f"SIMULATOR command executed: {'ON' if self.p.on else 'OFF'}")
 
         self._switch_simulator = self.p.on

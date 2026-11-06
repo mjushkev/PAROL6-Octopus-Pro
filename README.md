@@ -2,7 +2,7 @@
 
 **A six-axis desktop robot, adapted to an Octopus Pro H723 controller and a Windows motion-control stack.**
 
-[![Firmware](https://img.shields.io/badge/firmware-RC23-blue)](docs/CURRENT_BUILD.md)
+[![Firmware](https://img.shields.io/badge/firmware-RC24-blue)](docs/CURRENT_BUILD.md)
 [![Host](https://img.shields.io/badge/host-Windows%20%2B%20Python-blue)](docs/SETUP.md)
 [![Checks](https://github.com/mjushkev/PAROL6-Octopus-Pro/actions/workflows/validate.yml/badge.svg)](https://github.com/mjushkev/PAROL6-Octopus-Pro/actions)
 [![License](https://img.shields.io/badge/license-GPLv3-green)](LICENSE)
@@ -59,8 +59,8 @@ flowchart LR
 ## Current status
 
 The owner has reported successful homing, jogging, taught programs, joint-limit
-checks and stop behavior on earlier revisions. **RC23 is the current source and
-last verified SD-staged image; installation and physical verification of RC23
+checks and stop behavior on earlier revisions. **RC24 is the current source and offline-built image; it is not yet SD-staged.
+RC23 is the previous staged image. Installation and physical verification of RC24
 have not been confirmed.**
 
 RC23 sets homing travel to **12°/s**, retains the **2.52°/s** final latch, and
@@ -97,7 +97,7 @@ and includes full-speed moves near joint limits. Review it before any execution.
 | [Setup and checks](docs/SETUP.md) | Install, simulate, build and test |
 | [Repository map](docs/REPOSITORY_MAP.md) | Active stack versus historical tools |
 | [Project knowledge](PAROL6_PROJECT_KNOWLEDGE.md) | Detailed source review and chronological decisions |
-| [Changelog](SOFTWARE-FIRMWARE/CHANGELOG.md) | Changes through RC23 |
+| [Changelog](SOFTWARE-FIRMWARE/CHANGELOG.md) | Changes through RC24 |
 | [Cleanup record](docs/REPOSITORY_CLEANUP.md) | What was removed and why |
 
 ## Credit and reuse

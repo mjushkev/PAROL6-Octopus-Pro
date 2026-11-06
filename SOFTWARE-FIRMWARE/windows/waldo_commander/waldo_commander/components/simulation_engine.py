@@ -191,17 +191,9 @@ class SimulationEngine:
             if first_sel.segment_index < 0:
                 tool_key = first_sel.tool_key
                 variant_key = first_sel.variant_key or None
-                ui_state.urdf_scene.apply_tool_everywhere(
+                ui_state.urdf_scene.apply_tool(
                     tool_key, variant_key=variant_key
                 )
-                if ui_state.control_panel and ui_state.control_panel.client:
-                    try:
-                        await ui_state.control_panel.client.select_tool(
-                            tool_key,
-                            variant_key=variant_key or "",
-                        )
-                    except Exception as e:
-                        logger.debug("select_tool sync failed: %s", e)
 
         if error:
             line = f"[SIM ERROR] {error}"
@@ -274,7 +266,7 @@ class SimulationEngine:
         my_timer = ui.timer(self._debounce_delay, run_simulation_quietly, once=True)
         self._simulation_debounce_timer = my_timer
 
-    def check_position_changed(self) -> None:
+    async def check_position_changed(self) -> None:
         """Periodically check if robot position changed and re-run path preview."""
         active_tab = waldoctl.commander.programs.active
         is_playback_active = (
@@ -301,11 +293,23 @@ class SimulationEngine:
         if not textarea or not textarea.value:
             return
 
+        try:
+            offset = await waldoctl.commander.client.tcp_offset()
+            if offset is None or len(offset) != 3:
+                return
+        except Exception:
+            return
+        tool = waldoctl.commander.status.tool
+        current_config = (tool.key or "NONE", tool.variant_key or "", *offset)
+        # The readback can yield; do not restart a preview if Play began meanwhile.
+        if is_any_program_running() or self._simulation_debounce_timer is not None:
+            return
         current_deg = waldoctl.commander.status.joints.angles.deg[
             : ui_state.active_robot.joints.count
         ]
         if (np.max(np.abs(current_deg - active_tab.dry_run.last_sim_joints_deg)) > 0.5
-                or self._attempted_homed.get(active_tab.id) != robot_state.homed):
+                or self._attempted_homed.get(active_tab.id) != robot_state.homed
+                or path_visualizer.initial_configs.get(active_tab.id) != current_config):
             self.schedule_debounced_simulation()
 
 

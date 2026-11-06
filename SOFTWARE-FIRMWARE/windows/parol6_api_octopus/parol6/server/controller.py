@@ -87,7 +87,7 @@ logger = logging.getLogger("parol6.server.controller")
 class ControllerConfig:
     """Configuration for the controller."""
 
-    udp_host: str = "0.0.0.0"
+    udp_host: str = "127.0.0.1"
     udp_port: int = 5001
     serial_port: str | None = None
     serial_baudrate: int = 3000000
@@ -938,20 +938,26 @@ class Controller:
                 )
                 self._planner.sync_shapes(state.shapes)
 
-            # Infrastructure side effects (only 2-3 commands trigger these)
-            if command._switch_simulator is not None:
+            # Never abandon a buffered producer when switching transports.
+            if command._switch_simulator is not None or command._switch_port is not None:
                 state.Command_out = CommandCode.IDLE
                 state.Speed_out.fill(0)
+                state.Homed_in.fill(0)
                 self._segment_player.cancel(state)
-                self._executor.cancel_active_command("Simulator mode toggle")
-                self._executor.clear_queue("Simulator mode toggle")
+                self._executor.cancel_active_command("Transport switch")
+                self._executor.clear_queue("Transport switch")
+                if self._transport_mgr.is_connected() and not self._transport_mgr.priority_stop():
+                    state.enabled = False
+                    raise RuntimeError("Transport switch refused: existing controller Stop not acknowledged")
+            if command._switch_simulator is not None:
                 success, error = self._transport_mgr.switch_simulator_mode(
                     command._switch_simulator, sync_state=state
                 )
                 if not success:
                     raise RuntimeError(error or "Simulator toggle failed")
             if command._switch_port is not None:
-                self._transport_mgr.switch_to_port(command._switch_port)
+                if not self._transport_mgr.switch_to_port(command._switch_port):
+                    raise RuntimeError("Hardware connection failed: no verified transport feedback")
             if command._sync_mock:
                 self._transport_mgr.sync_mock_from_state(state)
             if command._j1_home_mode is not None:

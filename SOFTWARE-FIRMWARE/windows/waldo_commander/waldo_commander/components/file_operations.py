@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -89,26 +91,39 @@ class FileOperationsMixin:
             return
         self._download_tab(tab)
 
-    async def _save_tab(self, tab: Program) -> None:
+    async def _save_tab(self, tab: Program, destination: Path | None = None) -> bool:
         """Save tab content to server."""
         try:
             name = tab.filename or "program.py"
-            target = self.PROGRAM_DIR / name
+            target = destination or (Path(tab.file_path) if tab.file_path else self.PROGRAM_DIR / name)
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(tab.source, encoding="utf-8")
+            temporary = None
+            try:
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                        dir=target.parent, prefix=".save-", suffix=".tmp", delete=False) as stream:
+                    temporary = Path(stream.name)
+                    stream.write(tab.source)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                temporary.replace(target)
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
             tab.file_path = str(target)
             tab.mark_saved()
             self._update_dirty_dot(tab)
             logger.info("Saved program %s", name)
+            return True
         except Exception as e:
             ui.notify(f"Save failed: {e}", color="negative")
             logger.error("Save failed: %s", e)
+            return False
 
     async def _save_tab_and_close(self, tab: Program, dlg: ui.dialog) -> None:
         """Save tab and close it."""
-        await self._save_tab(tab)
-        dlg.close()
-        self._do_close_tab(tab)
+        if await self._save_tab(tab):
+            dlg.close()
+            self._do_close_tab(tab)
 
     def _download_tab(self, tab: Program) -> None:
         """Download tab content to user's device."""
@@ -210,9 +225,12 @@ class FileOperationsMixin:
             async def do_save():
                 name = filename_input.value.strip()
                 if name:
-                    tab.filename = name
-                    await self._save_tab(tab)
-                dlg.close()
+                    # An explicit changed destination is Save As. A normal save
+                    # keeps the path originally opened, including subfolders.
+                    destination = self.PROGRAM_DIR / name if name != tab.filename else None
+                    if await self._save_tab(tab, destination):
+                        tab.filename = name
+                        dlg.close()
 
             def do_download():
                 self.download_program()

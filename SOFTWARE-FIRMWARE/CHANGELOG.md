@@ -1,5 +1,25 @@
 # Changelog
 
+
+### RC24 approved audit repairs, 2026-11-06
+
+- Program Stop confirms controller cancellation after reaping the Windows process
+  tree, retains IPC/ownership on failure, and serializes start/stop transitions.
+- Blocking command timeouts now fail the routine; late planner output is discarded
+  after failures. Joint jog honors its requested acceleration.
+- Previews inherit tool/TCP state without selecting the live tool, compare full
+  geometry/timing/metadata, and enforce command/point/collection budgets in-worker.
+- Saves retain their original path and dirty tab on failure, using atomic replacement.
+- Mode/port transitions stop old work and require valid connection feedback;
+  mode switches no longer implicitly clear faults. Home output requires fresh,
+  connected, referenced live position. Direct bind defaults are loopback.
+- HELLO verifies effective six-axis calibration (35C6EEA7), alongside the unchanged
+  owner-profile checksum. No calibration values, currents or motion limits changed.
+- Pinned portable installation, active-stack CI, native calibration regression,
+  compatible RC23 rollback metadata and movement skill lessons added.
+- RC24 build/ELF verification passed; no SD staging, physical flash or live host
+  restart. See docs/AUDIT_IMPLEMENTATION.md at the repository root for evidence.
+
 ## Unreleased
 
 ### RC23 homing travel and Ready speed, 2026-11-04

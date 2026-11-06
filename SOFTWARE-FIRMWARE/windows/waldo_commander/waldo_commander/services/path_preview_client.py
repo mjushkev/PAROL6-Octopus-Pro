@@ -91,6 +91,8 @@ class PathPreviewClient:
         shape_change_collector: list | None = None,
         initial_joints: list[float] | np.ndarray | None = None,
         initial_homed: bool = True,
+        initial_tool: tuple[str, str] | None = None,
+        initial_tcp_mm: list[float] | None = None,
         tool_meta_registry: dict[str, dict] | None = None,
     ):
         self.segment_collector: list[dict] = (
@@ -127,13 +129,18 @@ class PathPreviewClient:
         self._current_tool_position: float = 0.0  # 0=open, 1=closed
         self._first_motion_seen: bool = False
 
+        if initial_tool is not None:
+            self.select_tool(initial_tool[0], variant_key=initial_tool[1])
+        if initial_tcp_mm is not None:
+            self.set_tcp_offset(*initial_tcp_mm)
         logger.debug("PathPreviewClient initialized")
 
     def __enter__(self):
         return self
 
     def __exit__(self, exc_type, exc, tb):
-        self._flush_blend()
+        if exc_type is None:
+            self._flush_blend()
 
     def close(self):
         self._flush_blend()
@@ -554,6 +561,10 @@ class PathPreviewClient:
         if move_type is not None:
 
             def motion_method(*args: Any, **kwargs: Any) -> bool:
+                # Count before dispatch, including buffered blend commands.
+                consume = getattr(self.segment_collector, "consume_motion", None)
+                if consume is not None:
+                    consume()
                 try:
                     self._first_motion_seen = True
                     self._pending_sleep = 0.0

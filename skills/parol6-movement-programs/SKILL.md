@@ -90,9 +90,9 @@ preserve the requested tool configuration. Creating a program does not authorize
 physically running it.
 
 Use explicit command completion waits and check their result. A negative command
-index or a timeout must stop the routine. Current local `wait=True` convenience
-handling can discard a false completion result; the stepping wrapper may already
-wait, while preview clients do not provide live acknowledgements. Preserve the
+index or a timeout must stop the routine. RC24 `wait=True` convenience
+handling raises on an unconfirmed completion; the stepping wrapper also checks
+completion, while preview clients do not provide live acknowledgements. Preserve the
 starter's distinction. On live movement failure, request the existing protective
 stop, report a failed stop acknowledgement and re-raise; do not release the
 gravity-loaded robot, automatically retry, reset or return home after a failure.
@@ -257,3 +257,23 @@ validation; do not mask this failure with automatic rehoming or retry loops.
 
 2026-09-14: Owner selected 45 deg/s and 120 deg/s2 for all joints (RC17, profile CRC9B106D49). These are software settings, not measured hardware maxima. J6 heating is owner-reported resolved; shoulder still requires lower per-move acceleration under high load. Retain per-program speed/accel fractions and matched host/firmware profile checks.
 First-command regression: controller indices begin at0. Cancellation/completion sentinels must begin below0; test actual first Home playback after startup and after Reset. Never mask a discarded first command by emitting Home twice.
+
+
+## Approved audit corrections (RC24, 2026-11-06)
+
+- Blocking move helpers and Commander stepping now raise on an unconfirmed
+  completion timeout. Explicit `wait_command()` still returns a boolean;
+  check it. Never catch a timeout and continue, emit completion, or retry the
+  next waypoint. Regression: a false wait produces no completion event.
+- Re-selecting even the same tool resets the TCP offset. Apply the tool first,
+  then the intended offset; await and verify both before reading the start pose.
+  Regression: live state, dry-run state and planner agree after reselection.
+- Preview starts with the current tool/variant/TCP snapshot and cannot change
+  the live tool. Scripts should state their required starting configuration,
+  rather than relying on opening a tab or generating a path to select it.
+  Preview work is bounded during generation, including blended commands.
+- RC24 requires EFFECTIVE_CALIBRATION in addition to earlier capabilities.
+  The host checks effective firmware direction/polarity flags, pulse scales
+  and limits against the owner profile. A mismatch requires investigation;
+  do not weaken the handshake, rewrite stored calibration, or auto-home.
+  A built image does not establish that RC24 is installed on the board.

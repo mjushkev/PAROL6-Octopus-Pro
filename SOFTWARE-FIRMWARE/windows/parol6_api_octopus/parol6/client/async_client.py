@@ -699,7 +699,7 @@ class AsyncRobotClient(_RobotClientABC):
         Returns:
             1 if acknowledged, 0 on failure.
         """
-        return await self._send(StopCmd())
+        return await self._send_priority_stop(StopCmd())
 
     async def estop(self) -> int:
         """Protective stop: stop all motion and latch the controller
@@ -719,7 +719,7 @@ class AsyncRobotClient(_RobotClientABC):
         """Explicit supported-arm torque release; invalidates the home reference."""
         return await self._send_priority_stop(EstopCmd(release_motors=True))
 
-    async def _send_priority_stop(self, command: EstopCmd) -> int:
+    async def _send_priority_stop(self, command: EstopCmd | StopCmd) -> int:
         # Separate endpoint: never wait behind a jog/query's request lock and
         # never let a stop ACK satisfy an unrelated motion request.
         queue: asyncio.Queue = asyncio.Queue(maxsize=16)
@@ -1453,7 +1453,8 @@ class AsyncRobotClient(_RobotClientABC):
                 )
             )
         if wait and index >= 0:
-            await self.wait_command(index, timeout=timeout)
+            if not await self.wait_command(index, timeout=timeout):
+                raise TimeoutError(f"Command {index} did not complete within {timeout}s")
         return index
 
     async def move_l(
@@ -1500,7 +1501,8 @@ class AsyncRobotClient(_RobotClientABC):
         )
         index = await self._send(cmd)
         if wait and index >= 0:
-            await self.wait_command(index, timeout=timeout)
+            if not await self.wait_command(index, timeout=timeout):
+                raise TimeoutError(f"Command {index} did not complete within {timeout}s")
         return index
 
     async def move_c(
@@ -1547,7 +1549,8 @@ class AsyncRobotClient(_RobotClientABC):
         )
         index = await self._send(cmd)
         if wait and index >= 0:
-            await self.wait_command(index, timeout=timeout)
+            if not await self.wait_command(index, timeout=timeout):
+                raise TimeoutError(f"Command {index} did not complete within {timeout}s")
         return index
 
     async def move_s(
@@ -1588,7 +1591,8 @@ class AsyncRobotClient(_RobotClientABC):
         )
         index = await self._send(cmd)
         if wait and index >= 0:
-            await self.wait_command(index, timeout=timeout)
+            if not await self.wait_command(index, timeout=timeout):
+                raise TimeoutError(f"Command {index} did not complete within {timeout}s")
         return index
 
     async def move_p(
@@ -1629,7 +1633,8 @@ class AsyncRobotClient(_RobotClientABC):
         )
         index = await self._send(cmd)
         if wait and index >= 0:
-            await self.wait_command(index, timeout=timeout)
+            if not await self.wait_command(index, timeout=timeout):
+                raise TimeoutError(f"Command {index} did not complete within {timeout}s")
         return index
 
     async def checkpoint(self, label: str) -> int:
@@ -1868,5 +1873,6 @@ class AsyncRobotClient(_RobotClientABC):
         )
         result = await self._send(cmd)
         if wait and result >= 0:
-            await self.wait_command(result, timeout=timeout)
+            if not await self.wait_command(result, timeout=timeout):
+                raise TimeoutError(f"Command {result} did not complete within {timeout}s")
         return result

@@ -44,6 +44,7 @@ constexpr std::uint8_t kDebounceSamples = 8U;
 constexpr std::uint32_t kHostMotionTimeoutMs = 2000U;
 constexpr std::uint32_t kP6b1WatchdogMs = 250U;
 constexpr std::uint32_t kP6b1ProfileCrc32c = 0x9B106D49U;
+constexpr std::uint32_t kOwnerCalibrationCrc32c = 0x35C6EEA7U;
 constexpr std::size_t kP6b1QueueCapacity = 512U;
 constexpr std::uint32_t kP6b1StatusPeriodMs = 20U;
 constexpr std::uint32_t kMotorHoldTimeoutMs = 2000U;
@@ -2194,6 +2195,21 @@ void p6_service_motion() {
   }
 }
 
+std::uint32_t p6_effective_calibration_crc() {
+  // Serialize runtime values, including the J1/J6 hard limits applied at load.
+  // Never echo a host-supplied value or the flash record's stored CRC.
+  std::array<std::uint8_t, 66> bytes{};
+  for (std::size_t axis = 0U; axis < 6U; ++axis) {
+    const auto& joint = calibration_record.joints[axis];
+    auto* out = bytes.data() + axis * 11U;
+    parol6::p6b1::write_i32(out, joint.minimum_millidegrees);
+    parol6::p6b1::write_i32(out + 4U, joint.maximum_millidegrees);
+    parol6::p6b1::write_u16(out + 8U, joint.pulses_per_degree);
+    out[10] = joint.flags & parol6::calibration::kKnownJointFlags;
+  }
+  return parol6::p6b1::calculate_crc32c(bytes.data(), bytes.size());
+}
+
 void p6_handle_packet(const parol6::p6b1::PacketView& packet) {
   p6_last_contact_ms = millis();
   last_host_contact_ms = p6_last_contact_ms;
@@ -2217,7 +2233,7 @@ void p6_handle_packet(const parol6::p6b1::PacketView& packet) {
   }
 
   if (packet.type == parol6::p6b1::MessageType::hello) {
-    if (packet.payload_size != 12U) {
+    if (packet.payload_size != 16U) {
       p6_send_error(packet.sequence,
                     parol6::p6b1::ErrorCode::invalid_payload);
       return;
@@ -2235,20 +2251,23 @@ void p6_handle_packet(const parol6::p6b1::PacketView& packet) {
                     static_cast<std::uint16_t>(missing));
       return;
     }
-    p6_handshake_complete = true;
+    const auto effective_crc = p6_effective_calibration_crc();
+    p6_handshake_complete = effective_crc == kOwnerCalibrationCrc32c &&
+        parol6::p6b1::read_u32(packet.payload + 12U) == effective_crc;
     p6_binary_session = true;
     // Open only never-configured gates. Reconnect must not pulse EN off.
     for (std::size_t axis = 0U; axis < 2U; ++axis) {
-      if (!servo_gate_open[axis]) configure_servo_interface(axis, true);
+      if (p6_handshake_complete && !servo_gate_open[axis]) configure_servo_interface(axis, true);
     }
     p6_last_host_sequence = packet.sequence;
-    std::array<std::uint8_t, 12> response{};
+    std::array<std::uint8_t, 16> response{};
     parol6::p6b1::write_u32(response.data(),
                             parol6::p6b1::kRequiredCapabilities);
     parol6::p6b1::write_u16(
         response.data() + 4U, static_cast<std::uint16_t>(p6_queue.capacity()));
     parol6::p6b1::write_u16(response.data() + 6U, kP6b1WatchdogMs);
     parol6::p6b1::write_u32(response.data() + 8U, kP6b1ProfileCrc32c);
+    parol6::p6b1::write_u32(response.data() + 12U, effective_crc);
     parol6::p6b1::send_packet(Serial,
                               parol6::p6b1::MessageType::hello_ack,
                               p6_next_output_sequence(), response.data(),

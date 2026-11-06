@@ -33,6 +33,35 @@ jobs:
         shell: pwsh
         run: .\scripts\test-all.ps1
 
+  commander:
+    name: Current Commander, API and native firmware regressions
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc
+      - name: Locate native compiler
+        shell: msys2 {0}
+        run: echo "PAROL6_NATIVE_CXX=$(cygpath -w /ucrt64/bin/g++.exe)" >> "$GITHUB_ENV"
+      - name: Clean portable install and dependency verification
+        shell: pwsh
+        run: |
+          ./SOFTWARE-FIRMWARE/windows/Install-PAROL6-Commander.ps1 -Python (Get-Command python).Source -RuntimeRoot "$env:RUNNER_TEMP/parol6-validation"
+          $py = "$env:RUNNER_TEMP/parol6-validation/.venv/Scripts/python.exe"
+          & $py -m pip install -c SOFTWARE-FIRMWARE/windows/runtime-constraints.txt pytest pytest-asyncio pytest-timeout
+          if ($LASTEXITCODE -ne 0) { throw "Test dependency installation failed" }
+      - name: Fake-transport API, isolated UI and compiled firmware tests
+        shell: pwsh
+        run: |
+          ./SOFTWARE-FIRMWARE/scripts/test-commander.ps1 -Python "$env:RUNNER_TEMP/parol6-validation/.venv/Scripts/python.exe" -NativeCxx $env:PAROL6_NATIVE_CXX
+          & "$env:RUNNER_TEMP/parol6-validation/.venv/Scripts/python.exe" SOFTWARE-FIRMWARE/tools/smoke_commander_runtime.py
+          if ($LASTEXITCODE -ne 0) { throw "Commander startup smoke failed" }
+
   wiring-app:
     name: Wiring app
     runs-on: ubuntu-latest

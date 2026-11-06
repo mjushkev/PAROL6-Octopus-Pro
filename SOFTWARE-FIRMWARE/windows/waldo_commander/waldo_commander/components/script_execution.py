@@ -63,6 +63,8 @@ class ScriptExecutionController:
         # Exit code of the most recently finished run (None while running or
         # before any run) — lets execution.wait_active report success/crash.
         self.last_exit_code: int | None = None
+        self._lifecycle_lock = asyncio.Lock()
+        self._starting = False
 
     def cleanup(self) -> None:
         """Per-page cleanup — cancel the event watcher bound to this page.
@@ -142,12 +144,25 @@ class ScriptExecutionController:
 
     async def toggle(self) -> None:
         """Toggle start/stop based on current state."""
-        if is_any_program_running():
+        if self._starting or self.script_handle or is_any_program_running():
             await self.stop()
         else:
             await self.start()
 
     async def start(self, paused: bool = False) -> None:
+        # Reserve synchronously before the first await; repeated Play cannot queue
+        # another launch behind the first one.
+        if self._starting or self.script_handle or is_any_program_running():
+            ui.notify("Script already running", color="warning")
+            return
+        self._starting = True
+        try:
+            async with self._lifecycle_lock:
+                await self._start_locked(paused)
+        finally:
+            self._starting = False
+
+    async def _start_locked(self, paused: bool = False) -> None:
         """Start the current editor content as a Python subprocess.
 
         With ``paused``, the stepping control file is left in its initial
@@ -250,39 +265,42 @@ class ScriptExecutionController:
             logger.error("Failed to start script: %s", e)
             # Reap the subprocess if run_script succeeded before the exception
             # — otherwise the process group outlives the failed start.
-            leaked_handle = self.script_handle
-            if leaked_handle is not None:
+            if self.script_handle is not None:
                 try:
-                    await stop_script(leaked_handle)
-                except Exception as stop_err:
-                    logger.error(
-                        "Failed to stop leaked subprocess after start error: %s",
-                        stop_err,
-                    )
-            self._reset_state()
+                    await self._stop_locked()
+                except Exception:
+                    logger.exception("Start failed; stop could not be confirmed")
+                    return  # retain ownership and IPC until a successful stop
+            else:
+                self._reset_state()
+
+    async def _stop_locked(self) -> None:
+        handle = self.script_handle
+        if handle is None:
+            return
+        self.signal_pause()
+        client = waldoctl.commander.client
+        # Stop promptly, then stop again after the producer is dead to clear
+        # commands accepted during process termination. Keep IPC until then.
+        try:
+            await client.stop()
+        except Exception:
+            logger.exception("Initial controller stop failed; terminating producer")
+        await stop_script(handle)
+        if not await client.stop():
+            raise RuntimeError("Program exited, but controller Stop was not confirmed. Retry Stop.")
+        self._reset_state()
 
     async def stop(self) -> None:
-        """Stop the running script process."""
-        if not is_any_program_running() or not self.script_handle:
-            ui.notify("No script running", color="warning")
-            return
-
-        try:
-            handle = self.script_handle
-            self.script_handle = None
-            running_tab = self._launching_program()
-            if running_tab is not None:
-                running_tab.execution.is_running = False
-                running_tab.dry_run.playback.is_playing = False
-            simulation_state.notify_changed()
-            self.cleanup_stepping()
-            if handle:
-                await stop_script(handle)
+        """Stop the producer and confirm controller cancellation before cleanup."""
+        async with self._lifecycle_lock:
+            try:
+                await self._stop_locked()
+            except Exception as e:
+                ui.notify(f"Stop not confirmed: {e}", color="negative")
+                logger.exception("Error stopping script")
+                raise
             ui.notify("Script stopped", color="warning")
-            logger.info("Script stopped by user")
-        except Exception as e:
-            ui.notify(f"Error stopping script: {e}", color="negative")
-            logger.error("Error stopping script: %s", e)
 
     # ---- Public step-controller actions (called from playback UI handlers) ----
 
@@ -345,16 +363,10 @@ class ScriptExecutionController:
             logger.error("Error in event watcher: %s", e)
             watcher_crashed = True
         finally:
-            # If the watcher died unexpectedly while the script is still flagged
-            # as running, fire a stop edge so playback unstalls instead of waiting
-            # for the subprocess-completion monitor to notice.
-            if watcher_crashed and is_any_program_running():
-                with ui_client:
-                    running_tab = self._launching_program()
-                    if running_tab is not None:
-                        running_tab.execution.is_running = False
-                        running_tab.dry_run.playback.is_playing = False
-                    simulation_state.notify_changed()
+            # A failed display watcher is not evidence the producer stopped.
+            # Preserve ownership/running flags; Stop and completion still work.
+            if watcher_crashed:
+                logger.error("Step display unavailable; program remains owned until it exits or is stopped")
 
     async def _monitor_script_completion(
         self,
@@ -364,20 +376,29 @@ class ScriptExecutionController:
     ) -> None:
         """Monitor script subprocess completion and reset state when it finishes."""
         try:
-            rc = await handle["proc"].wait()
+            # Process.wait() can wait on inherited stdout pipes after the
+            # parent exits. Observe its exit first, then close descendant pipes.
+            while handle["proc"].returncode is None:
+                await asyncio.sleep(0.05)
+            rc = handle["proc"].returncode
+            job = handle.get("job")
+            if job is not None:
+                await job.stop()
+                job.close()  # also closes inherited pipes from any descendants
+                handle["job"] = None
             for t in (handle["stdout_task"], handle["stderr_task"]):
                 with contextlib.suppress(Exception):
                     await t
-            if self.script_handle is handle:
-                self.last_exit_code = rc
-                with ui_client:
-                    self._reset_state()
-                    logger.info("Script %s finished with code %s", filename, rc)
-        except Exception as e:
-            logger.error("Error monitoring script process: %s", e)
-            with ui_client:
+            async with self._lifecycle_lock:
                 if self.script_handle is handle:
-                    self._reset_state()
+                    self.last_exit_code = rc
+                    with ui_client:
+                        # Even an exited producer can leave queued work. Only
+                        # release ownership after controller cancellation is confirmed.
+                        await self._stop_locked()
+                        logger.info("Script %s finished with code %s", filename, rc)
+        except Exception:
+            logger.exception("Error monitoring script; retained ownership for Stop")
 
     def _reset_state(self) -> None:
         """Reset all script-related state after a script finishes or errors."""

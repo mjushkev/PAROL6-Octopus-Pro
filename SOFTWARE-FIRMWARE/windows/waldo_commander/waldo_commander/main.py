@@ -1279,21 +1279,10 @@ def _register_handlers() -> None:
             )
 
         try:
-            if is_any_program_running() and script_exec.script_handle:
-                logger.debug("Stopping running script process during shutdown...")
-                from waldo_commander.services.script_runner import stop_script
-
-                await stop_script(script_exec.script_handle, timeout=2.0)
-                script_exec.script_handle = None
-                running_tab_id = script_exec.launching_tab_id
-                running_tab = (
-                    waldoctl.commander.programs.get(running_tab_id)
-                    if running_tab_id
-                    else None
-                )
-                if running_tab is not None:
-                    running_tab.execution.is_running = False
-                script_exec.cleanup_stepping()
+            if script_exec.script_handle or script_exec._starting:
+                logger.debug("Stopping program and controller queue during shutdown")
+                async with script_exec._lifecycle_lock:
+                    await script_exec._stop_locked()
         except Exception as e:
             logger.warning("Error stopping script during shutdown: %s", e)
 
@@ -1629,7 +1618,8 @@ async def _write_home_output(value: int) -> None:
     leaves the transition pending so the next tick retries."""
     a = automation_state
     try:
-        await waldoctl.commander.client.write_io(1, value)
+        if not await waldoctl.commander.client.write_io(1, value):
+            raise RuntimeError("Output write was not acknowledged")
         a._home_out_on = bool(value)
     except Exception as e:
         logger.warning("Home-output write_io(1, %s) failed: %s", value, e)
@@ -1698,9 +1688,9 @@ def _home_output_tick() -> None:
     home pose".
 
     ``status.homed`` is only the referencing flag, so the distance is
-    computed here. Editing/scrub windows hold the last state — the published
-    angles then show a preview pose, not the robot. Disabling with the
-    output still on issues one final clearing write.
+    computed here. Unreferenced, stale, disconnected and preview states clear
+    the desired output because their angles cannot establish physical home.
+    Disabling with the output still on issues one final clearing write.
     """
     a = automation_state
     st = waldoctl.commander.status
@@ -1708,17 +1698,17 @@ def _home_output_tick() -> None:
     if not (a.home_output_enabled or a._home_out_on):
         return
     desired = False
-    if a.home_output_enabled:
-        if st.editing_mode or playback_coordination.sim_pose_override:
-            return
+    if (a.home_output_enabled and st.connected and robot_state.homed
+            and 0 <= time.time() - st.last_update < 0.5
+            and not st.editing_mode and not playback_coordination.sim_pose_override):
         robot = ui_state.active_robot
         if robot.digital_outputs < 2:
             return
         angles = st.joints.angles.deg
         home = robot.joints.home.deg
         n = len(home)
-        if len(angles) != n:
-            return
+        if len(angles) != n or not np.all(np.isfinite(angles)):
+            angles = [float("inf")] * n
         dist = 0.0
         for i in range(n):
             d = angles[i] - home[i]

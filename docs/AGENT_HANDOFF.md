@@ -52,12 +52,15 @@ assumptions for the selected owner configuration.
 ## Resuming work
 
 Run `git status`, read the release manifest, and inspect actual USB/host state.
-The last image is RC23 and was SD-staged; installation remains unconfirmed.
+The current source/image is RC24, built offline and not staged or installed.
+RC23 remains the previous SD-staged image; its physical installation was unconfirmed.
+RC24 requires a matched host/firmware pair with EFFECTIVE_CALIBRATION.
+See AUDIT_IMPLEMENTATION.md for rollback and implementation evidence.
 Runtime caches and build outputs are local, not prerequisites supplied by Git.
 Run the offline checks before touching hardware. Keep measured, owner-reported,
 offline and pending evidence distinct.
 
-Next work is owner-supervised RC23 installation/Home/Ready/boundary-retreat
+Next work is owner-supervised matched RC24 deployment and installation/Home/Ready/boundary-retreat
 verification. Record results in the acceptance ledger. Continue from the current
 stack rather than restarting the historical commissioning plan. Old diagnostic
 tools use different protocols; check their intended firmware before use.

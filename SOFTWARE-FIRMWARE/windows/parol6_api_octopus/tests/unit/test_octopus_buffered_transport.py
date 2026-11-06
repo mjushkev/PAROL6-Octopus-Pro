@@ -68,7 +68,7 @@ def test_transport_refuses_firmware_without_active_switch_direction_guard(monkey
     assert not transport.is_connected()
 
 
-def test_transport_accepts_rc17_without_home_failure_diagnostics(monkeypatch):
+def test_transport_accepts_required_capabilities_without_optional_home_diagnostics(monkeypatch):
     from parol6.protocol.octopus_buffered import Capability
 
     simulator = BufferedControllerSimulator(profile_crc32c=crc32c(PROFILE.path.read_bytes()))

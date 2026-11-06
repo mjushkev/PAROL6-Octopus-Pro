@@ -9,6 +9,7 @@ session is identified by FastMCP's per-request session id.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from typing import NoReturn
 
@@ -143,7 +144,7 @@ def require_action_approval(description: str) -> None:
     )
 
 
-def require_actuation(description: str) -> None:
+def require_actuation(description: str, **parameters) -> None:
     """Full actuation gate, mode-aware. Always requires the control lease, then:
 
     - **Autopilot**: motion is auto-approved; real hardware still needs the
@@ -156,7 +157,10 @@ def require_actuation(description: str) -> None:
         if not waldoctl.commander.status.simulator_active:
             require_session_consent()
     else:
-        require_action_approval(description)
+        identity = json.dumps({"parameters": parameters,
+                               "simulator": waldoctl.commander.status.simulator_active},
+                              sort_keys=True, separators=(",", ":"), allow_nan=False)
+        require_action_approval(f"{description} | {identity}")
 
 
 @mcp.tool(name="control.take_control")

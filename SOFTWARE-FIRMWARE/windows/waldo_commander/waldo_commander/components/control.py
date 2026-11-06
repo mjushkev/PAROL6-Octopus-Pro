@@ -2126,28 +2126,20 @@ class ControlPanel:
         """Toggle between robot and simulator modes and update URDF appearance."""
         try:
             # Stop any running user script before mode switch (safety)
-            if is_any_program_running():
+            if is_any_program_running() or script_exec._starting or script_exec.script_handle:
                 logger.info("Stopping running script before mode switch")
                 try:
                     await script_exec.stop()
                 except Exception as e:
-                    logger.warning("Failed to stop script before mode switch: %s", e)
+                    raise RuntimeError("Mode switch cancelled: program Stop was not confirmed") from e
 
             enabled = not waldoctl.commander.status.simulator_active
-            await self.client.simulator(enabled)
+            if not await self.client.simulator(enabled):
+                raise RuntimeError("Controller did not confirm the mode switch")
             waldoctl.commander.status.simulator_active = enabled
             # Persist the human's choice so the next boot starts in this mode.
             set_startup_mode(enabled)
-            # Clear any latched stop after the switch (no delay needed — the
-            # controller waits for the first frame before responding OK).
-            try:
-                await self.client.reset()
-            except Exception as e:
-                logger.warning(
-                    "Reset after simulator %s failed: %s",
-                    "on" if enabled else "off",
-                    e,
-                )
+            # Switching modes must not implicitly clear a hardware fault.
         except Exception as ex:
             ui.notify(f"Simulator toggle failed: {ex}", color="negative")
             logger.error("Simulator toggle failed: %s", ex)

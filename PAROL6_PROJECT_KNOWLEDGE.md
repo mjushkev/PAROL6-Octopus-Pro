@@ -1825,3 +1825,18 @@ passed. Entry-document links, profile copies/hashes, version pins and tracked
 artifact hygiene pass the repository consistency check. Credential-pattern scan
 found no candidates. Clean-VM installation and physical RC23 acceptance remain
 unqualified, as documented in the current build and setup guide.
+
+
+## 2026-11-06 approved audit implementation (RC24)
+
+Owner approved all 20 audit findings. Work is isolated on `codex/approved-audit-fixes`;
+source baseline tag `pre-audit-20261106` and external recovery backup preserve
+RC23, saved/runtime programs, settings and pre-existing mechanical edits. See
+`docs/AUDIT_IMPLEMENTATION.md` (repository root) for details and rollback.
+RC24 adds effective calibration identity 35C6EEA7 while retaining profile CRC
+9B106D49, all selected hardware settings, limits, homing groups/rates and Ready caps.
+The new host requires matching RC24 firmware. Image built/verified offline:
+64,588 bytes, SHA256 9c01361ef8785df1d9214d7a7e56d38f8b352be2bf6bbe42af0bd9e060ecd023.
+No new SD staging or physical installation is claimed. The existing hardware
+host session was left running; only separate fake-controller/UI instances were
+started for HTTP smoke checks. Deployment and physical acceptance remain pending.

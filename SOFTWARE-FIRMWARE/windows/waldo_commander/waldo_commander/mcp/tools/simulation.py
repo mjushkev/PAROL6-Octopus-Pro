@@ -10,6 +10,7 @@ the live page's client context so any scrub-bar updates land on the browser.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 
 import waldoctl
 from nicegui import Client
@@ -44,19 +45,19 @@ async def set_simulator(enabled: bool) -> dict:
     """Switch the controller between simulator and real-hardware mode.
 
     Mirrors the GUI's robot/sim toggle: stops any running script first (safety),
-    flips the backend, and re-enables. A mode switch, not an actuation — needs
+    switches the backend without clearing faults. A mode switch, not an actuation — needs
     only the control lease.
     """
     require_control()
     client = waldoctl.commander.client
-    if is_any_program_running():
+    if is_any_program_running() or script_exec._starting or script_exec.script_handle:
         # stop()'s ui.notify needs a client context (this runs in the MCP
         # background task, which has none of its own).
         with _page_client():
             await script_exec.stop()
-    await client.simulator(enabled)
+    if not await client.simulator(enabled):
+        raise RuntimeError("Controller did not confirm the mode switch")
     waldoctl.commander.status.simulator_active = enabled
-    await client.reset()
     # Same GUI sync as the robot/sim toggle — the human must never see
     # simulator styling while the backend drives real hardware. Best-effort:
     # a headless mode switch (no page connected) is still fine.
@@ -78,6 +79,17 @@ async def get_mode() -> dict:
     }
 
 
+def _timeline_identity() -> dict:
+    program = waldoctl.commander.programs.active
+    textarea = ui_state.active_textarea
+    source = textarea.value if textarea else ""
+    return {"program_id": program.id if program else None,
+            "source_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
+            "run_id": script_exec._step_session_id,
+            "step": program.dry_run.playback.current_step if program else None,
+            "playing": program.dry_run.playback.is_playing if program else False}
+
+
 @mcp.tool(name="simulation.play_pause")
 async def play_pause() -> dict:
     """Toggle play/pause (mirrors the GUI play button).
@@ -86,7 +98,7 @@ async def play_pause() -> dict:
     timeline. Passes the mode-aware actuation gate (in hardware mode this can
     launch a real program move).
     """
-    require_actuation("play/pause the timeline")
+    require_actuation("play/pause the timeline", **_timeline_identity())
     with _page_client():
         # require_actuation() above is the gate; tell toggle_play the caller
         # already holds control so its browser-side gate doesn't refuse (the
@@ -98,7 +110,7 @@ async def play_pause() -> dict:
 @mcp.tool(name="simulation.step")
 async def step() -> dict:
     """Step forward one segment (mirrors the GUI step button)."""
-    require_actuation("step the timeline forward")
+    require_actuation("step the timeline forward", **_timeline_identity())
     with _page_client():
         playback.step_forward()
     return await get_mode()

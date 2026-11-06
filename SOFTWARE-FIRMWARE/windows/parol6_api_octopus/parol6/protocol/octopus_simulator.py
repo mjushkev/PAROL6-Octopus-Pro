@@ -25,10 +25,11 @@ from .octopus_buffered import (
 class BufferedControllerSimulator:
     """Small state machine mirroring the safety-critical firmware contract."""
 
-    def __init__(self, *, queue_capacity: int = 128, watchdog_ms: int = 250, profile_crc32c: int = 0) -> None:
+    def __init__(self, *, queue_capacity: int = 128, watchdog_ms: int = 250, profile_crc32c: int = 0, calibration_crc32c: int = 0x35C6EEA7) -> None:
         self.queue_capacity = queue_capacity
         self.watchdog_ms = watchdog_ms
         self.profile_crc32c = profile_crc32c
+        self.calibration_crc32c = calibration_crc32c
         self.capabilities = REQUIRED_CAPABILITIES
         self.decoder = StreamDecoder()
         self.queue: deque[Setpoint] = deque()
@@ -118,9 +119,9 @@ class BufferedControllerSimulator:
                 self.faults |= Fault.CAPABILITY_MISMATCH
                 self.state = ControllerState.FAULT
                 return self._error(packet, ErrorCode.CAPABILITY_MISMATCH, int(missing) & 0xFFFF)
-            self.handshake_complete = True
+            self.handshake_complete = hello.calibration_crc32c == self.calibration_crc32c
             self.last_sequence = packet.sequence
-            response = Hello(self.capabilities, self.queue_capacity, self.watchdog_ms, self.profile_crc32c)
+            response = Hello(self.capabilities, self.queue_capacity, self.watchdog_ms, self.profile_crc32c, self.calibration_crc32c)
             return self._packet(MessageType.HELLO_ACK, response.encode())
 
         if not self.handshake_complete:

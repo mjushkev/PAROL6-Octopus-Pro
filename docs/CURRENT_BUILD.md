@@ -1,4 +1,4 @@
-# Current build — 2026-11-04
+# Current build — 2026-11-06
 
 This is the operating specification for `PAROL6-MATTJ-001`. It supersedes older
 settings in chronological notes. Machine-readable authority:
@@ -73,20 +73,27 @@ PG14/PG15. Check production `main.cpp` and the profile before wiring.
 
 | Field | Current record |
 | --- | --- |
-| Source/image | `1.0.0-commander-rc23` |
+| Source/image | `1.0.0-commander-rc24` |
 | Application origin | `0x08020000`; calibration in separate flash sectors |
 | Profile CRC32C | `9B106D49` |
 | Profile SHA256 | `6ad5b9741264758bfcf9ed849a8d12ab8f0461631a94343098c5138930df95c6` |
-| Image bytes | 64,460 |
-| Image SHA256 | `70070465764447ffdd93324d7bd4f0c0e6e460be10943ff684e2446cb9928252` |
-| Last staging | `D:\firmware.bin`, read-back verified 2026-11-04 |
+| Image bytes | 64,588 |
+| Image SHA256 | `9c01361ef8785df1d9214d7a7e56d38f8b352be2bf6bbe42af0bd9e060ecd023` |
+| Current image deployment | RC24 built locally; not SD-staged or installed |
+| Previous staging | RC23 at `D:\firmware.bin`, read-back verified 2026-11-04 |
 | Preserved card image | RC21-matching `FIRMWARE.CUR`, SHA256 `8f0e7c34928113588d82fac2cc0e0eb0a131f26fab35d8d252d0c459fed1ed0f` |
-| Installed board firmware | **Not verified as RC23**; staging is not flashing evidence |
+| Installed board firmware | **Not verified as RC24**; staging is not flashing evidence |
 
-Host/firmware must support `BOUNDARY_STOP_RETENTION` plus the existing timed
+Host/firmware must support `EFFECTIVE_CALIBRATION` and `BOUNDARY_STOP_RETENTION` plus the existing timed
 playback, hold, watchdog and profile capabilities. Never remove handshake
 requirements simply to connect an old image. Rebuilt image bytes can differ
 with tooling; use the new build's manifest rather than asserting this historical hash.
+
+RC24 adds a six-axis effective-calibration fingerprint (`35C6EEA7`) to HELLO.
+It covers runtime limits, pulse scales, configured/min/max flags, direction and
+switch polarity after applying the existing J1/J6 hard limits. It does not
+rewrite flash calibration or change homing behavior. RC23 and older firmware
+cannot satisfy this new host contract. Keep the rollback host and firmware paired.
 
 ## Validation and open work
 
@@ -95,7 +102,7 @@ IK jogging, transport, boundary retreat and delayed feedback); 11 RC23 native
 checks plus Ready speed/acceleration/reentry regression; successful build/ELF
 verification. Earlier owner-reported motion results are not RC23 qualification.
 
-Pending: confirm RC23 installation, supervised Home/Ready and boundary-retreat
+Pending: deploy the matching RC24 host/firmware pair and confirm installation, supervised Home/Ready and boundary-retreat
 checks, loaded thermal/endurance/repeatability measurements and physical model
 mapping. J1 sensor repair remains unconfirmed. Physical collision checking is
 unavailable and intentionally out of scope; program clearance is reviewed manually.
@@ -105,3 +112,10 @@ The last recorded host launch returned HTTP 200 without startup Reset while
 COM4 was absent. Inspect live USB state again before troubleshooting. The
 [acceptance ledger](../SOFTWARE-FIRMWARE/PROJECT_ACCEPTANCE.md) and
 [changelog](../SOFTWARE-FIRMWARE/CHANGELOG.md) retain dated evidence.
+
+
+2026-11-06 approved audit implementation: see [AUDIT_IMPLEMENTATION.md](AUDIT_IMPLEMENTATION.md)
+for the 20 findings, offline test results, deployment boundary and one-command
+source rollback. The live host session and installed firmware were not restarted
+or flashed during this work. Current local source therefore differs from the
+still-running host. The isolated fake-controller/UI startup returned HTTP 200.

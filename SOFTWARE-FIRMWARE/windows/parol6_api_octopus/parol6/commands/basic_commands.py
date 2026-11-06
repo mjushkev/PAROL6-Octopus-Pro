@@ -198,6 +198,8 @@ class JogJCommand(MotionCommand[JogJCmd]):
             se.sync_position(self._q_rad_buf)
             self._jog_initialized = True
 
+        # Refreshes of a held jog must also honor the current acceleration.
+        se.set_limits(1.0, self.p.accel)
         stop_reason = self._check_stop_conditions(state)
 
         if stop_reason:

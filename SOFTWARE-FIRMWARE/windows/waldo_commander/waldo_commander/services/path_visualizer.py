@@ -174,6 +174,7 @@ def _run_simulation_isolated(
     shapes_wire: list[tuple] | None = None,
     initial_tool: tuple[str, str] | None = None,
     initial_homed: bool = True,
+    initial_tcp_mm: list[float] | None = None,
 ) -> dict[str, Any]:
     """
     Run dry-run simulation in isolated subprocess.
@@ -182,8 +183,8 @@ def _run_simulation_isolated(
     isolation. It returns serializable results (dicts) rather than modifying
     global state.
 
-    The simulation starts with no tool attached. The script must call
-    select_tool() explicitly to configure the correct tool and variant.
+    The simulation starts with the submitted tool and TCP snapshot. All
+    kinematic changes remain inside the isolated worker.
 
     Args:
         program_text: The Python program to simulate
@@ -202,11 +203,13 @@ def _run_simulation_isolated(
         - total_steps: Number of segments generated
     """
     # Collectors local to this subprocess, not shared with the main process.
-    local_segments: list[dict] = []
-    local_targets: list[dict] = []
-    local_tool_actions: list = []
-    local_tool_selections: list = []
-    local_shape_changes: list = []
+    from waldo_commander.services.preview_budget import PreviewBudget, PreviewLimit
+    budget = PreviewBudget(max_segments)
+    local_segments = budget.collector()
+    local_targets = budget.collector()
+    local_tool_actions = budget.collector()
+    local_tool_selections = budget.collector()
+    local_shape_changes = budget.collector()
     # Updated by the client on each motion.
     final_state: dict[str, Any] = {"joints_rad": None}
     truncated = False
@@ -226,8 +229,12 @@ def _run_simulation_isolated(
         # Monkeypatch RobotClient/AsyncRobotClient with preview clients; safe
         # because this runs in a subprocess.
         backend = importlib.import_module(backend_package)
-        assert dry_run_client_cls is not None
-
+        if dry_run_client_cls is None:
+            from waldo_commander.profiles import get_robot
+            instance = get_robot(backend_package).create_dry_run_client()
+            if instance is None:
+                raise RuntimeError("Backend has no preview client")
+            dry_run_client_cls = type(instance)
         _dr_cls: type = dry_run_client_cls
 
         class LocalPathPreviewClient(PathPreviewClient):
@@ -240,6 +247,8 @@ def _run_simulation_isolated(
                     shape_change_collector=local_shape_changes,
                     initial_joints=initial_joints_rad,
                     initial_homed=initial_homed,
+                    initial_tool=initial_tool,
+                    initial_tcp_mm=initial_tcp_mm,
                     dry_run_client_cls=_dr_cls,
                     tool_meta_registry=tool_meta_registry,
                 )
@@ -255,6 +264,8 @@ def _run_simulation_isolated(
                     shape_change_collector=local_shape_changes,
                     initial_joints=initial_joints_rad,
                     initial_homed=initial_homed,
+                    initial_tool=initial_tool,
+                    initial_tcp_mm=initial_tcp_mm,
                     dry_run_client_cls=_dr_cls,
                     tool_meta_registry=tool_meta_registry,
                 )
@@ -374,6 +385,9 @@ def _run_simulation_isolated(
                 elif callable(main_func):
                     cast(Callable[[], None], main_func)()
 
+        except PreviewLimit as e:
+            truncated = True
+            error_message = str(e)
         except Exception as e:
             error_message = f"{type(e).__name__}: {e}\n{traceback.format_exc()}"
 
@@ -388,7 +402,13 @@ def _run_simulation_isolated(
 
     # Flush pending blend buffers, covering scripts without context managers.
     for c in created_clients:
-        c.close()
+        if truncated:
+            break  # do not plan a pending blend after the collection budget ends
+        try:
+            c.close()
+        except PreviewLimit as e:
+            truncated = True
+            error_message = str(e)
 
     if created_clients:
         last_client = created_clients[-1]
@@ -424,10 +444,10 @@ def _run_simulation_isolated(
         logger.warning("Preview collision marking failed: %s", e)
 
     return {
-        "segments": local_segments,
-        "targets": local_targets,
-        "tool_actions": local_tool_actions,
-        "tool_selections": local_tool_selections,
+        "segments": list(local_segments),
+        "targets": list(local_targets),
+        "tool_actions": list(local_tool_actions),
+        "tool_selections": list(local_tool_selections),
         "truncated": truncated,
         "error": error_message,
         "total_steps": len(local_segments),
@@ -448,25 +468,12 @@ class PathVisualizer:
     def __init__(self):
         self._simulation_lock = asyncio.Lock()
         self._simulation_count = 0
+        self.initial_configs: dict[str, tuple] = {}
 
     @staticmethod
     def _segments_match(old: list[PathSegment], new: list[PathSegment]) -> bool:
-        """Fast check whether two segment lists are visually identical."""
-        if len(old) != len(new):
-            return False
-        for a, b in zip(old, new):
-            if (
-                len(a.points) != len(b.points)
-                or a.color != b.color
-                or a.is_valid != b.is_valid
-                or a.line_number != b.line_number
-            ):
-                return False
-            # First/last point, matching the scene fingerprint.
-            if a.points and b.points:
-                if a.points[0] != b.points[0] or a.points[-1] != b.points[-1]:
-                    return False
-        return True
+        """Compare full geometry, timing and playback metadata once per result."""
+        return old == new
 
     async def update_path_visualization(
         self, program_text: str, tab_id: str | None = None
@@ -524,14 +531,9 @@ class PathVisualizer:
 
             robot = ui_state.active_robot
             backend_pkg = robot.backend_package
-            dr_instance = robot.create_dry_run_client()
-            dr_cls = type(dr_instance) if dr_instance is not None else None
-            if dr_cls is None:
-                logger.warning(
-                    "Backend %s does not support dry-run simulation", backend_pkg
-                )
-                simulation_state.notify_changed()
-                return None
+            # Construct dry-run kinematics only in the worker, never in the UI
+            # process (its constructor resets the backend's tool singleton).
+            dr_cls = None
 
             # Build serializable tool metadata registry for all tools.
             # Scripts can call select_tool() to switch tools mid-program, so we
@@ -582,13 +584,18 @@ class PathVisualizer:
             live_tool_key = waldoctl.commander.status.tool.key or "NONE"
             initial_tool = (
                 live_tool_key,
-                ng_app.storage.general.get(f"tool_variant_{live_tool_key}", "") or "",
+                waldoctl.commander.status.tool.variant_key or "",
             )
             # Live homed state seeds the preview so it mirrors the controller's
             # planned-motion gate: an unhomed robot's preview refuses planned
             # moves until the script homes.
             initial_homed = robot_state.homed
+            initial_tcp_mm = await waldoctl.commander.client.tcp_offset()
+            if initial_tcp_mm is None or len(initial_tcp_mm) != 3:
+                return "Cannot read current TCP offset; preview was not generated."
 
+            if tab_id:
+                self.initial_configs[tab_id] = (*initial_tool, *initial_tcp_mm)
             sim_args = (
                 program_text,
                 initial_joints_rad,
@@ -599,6 +606,7 @@ class PathVisualizer:
                 shapes_wire,
                 initial_tool,
                 initial_homed,
+                list(initial_tcp_mm),
             )
             from waldo_commander.services.isolated_preview import run_preview
             try:
@@ -656,7 +664,11 @@ class PathVisualizer:
                 # string to apply diagnostics even if segments are the same.
                 if self._segments_match(
                     target_tab.dry_run.path_segments, new_segments
-                ) and not result.get("error"):
+                ) and (target_tab.dry_run.targets == new_targets
+                       and target_tab.dry_run.tool_actions == new_tool_actions
+                       and target_tab.dry_run.tool_selections == new_tool_selections
+                       and not result.get("truncated")
+                       and not result.get("error")):
                     logger.info(
                         "Simulation results unchanged (sim_id=%d), skipping update",
                         sim_id,

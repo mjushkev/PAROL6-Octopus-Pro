@@ -76,7 +76,7 @@ PlatformIO pins the STM32 platform/framework/toolchain and motion libraries in
 `firmware/octopus_h723_commander/platformio.ini`. It downloads them on first use.
 The verifier checks owner-profile copies, firmware invariants, application origin
 and flash boundaries. Packaging validates the binary against the ELF and writes
-`SOFTWARE-FIRMWARE/dist/commander-1.0.0-rc23/firmware.bin` plus its manifest.
+`SOFTWARE-FIRMWARE/dist/commander-1.0.0-rc24/firmware.bin` plus its manifest.
 
 Copy to an identified firmware SD card only when requested; read back SHA256
 against the generated manifest and preserve `FIRMWARE.CUR`. Card staging does
@@ -101,3 +101,18 @@ after reviewing its points, speeds, tool and starting-pose assumptions.
 The Web Serial wiring app uses Node 22 (`npm ci`, `npm run dev` in
 `SOFTWARE-FIRMWARE/wiring-app`). It and older commissioning firmware are
 documented for history, not as alternative launch instructions for Commander.
+
+
+## Portable runtime and local networking
+
+The Windows installer resolves the vendored portable Pinokin/TOPPRA packages
+and both applications together using `windows/runtime-constraints.txt`; the
+normal package resolver must not replace portable Pinokin with a native wheel.
+Use `-RuntimeRoot C:\path\to\isolated-runtime` to validate a clean environment
+without changing the working runtime. Direct UI and controller launches now bind
+127.0.0.1 by default. An explicit `--host` is required for intentional LAN access;
+these robot command endpoints are not authenticated remote services.
+
+RC24 requires EFFECTIVE_CALIBRATION, including effective fingerprint 35C6EEA7.
+Do not restart a hardware host against an older image and expect it to connect.
+See [audit implementation and rollback](AUDIT_IMPLEMENTATION.md) before deployment.

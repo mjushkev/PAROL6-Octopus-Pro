@@ -70,7 +70,7 @@ class _Config:
         """Webserver bind host (NiceGUI)."""
         if "server_host" in self._overrides:
             return str(self._overrides["server_host"])
-        return os.getenv("WALDO_SERVER_IP", "0.0.0.0")
+        return os.getenv("WALDO_SERVER_IP", "127.0.0.1")
 
     @property
     def server_port(self) -> int:

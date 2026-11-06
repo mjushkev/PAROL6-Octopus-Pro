@@ -117,10 +117,10 @@ class StepIO:
 
     def _step_released(self) -> bool:
         """One poll of the control file. True when the script may proceed:
-        play mode, a granted step, or the control file is gone (the session
-        is no longer GUI-controlled, so blocking would hang the script)."""
+        play mode or a granted step. Losing session control is an error,
+        never implicit permission to continue motion."""
         if not self._control_file.exists():
-            return True
+            raise RuntimeError("Program control session disappeared; execution stopped")
         control = _read_control(self._control_file)
         if not control.get("paused", True):
             return True
@@ -210,7 +210,8 @@ class SteppingClientWrapper:
         if not self._in_blend:
             return
         if self._last_blend_index >= 0:
-            self._wrapped.wait_command(self._last_blend_index)
+            if not self._wrapped.wait_command(self._last_blend_index):
+                raise TimeoutError("Robot command completion was not confirmed")
         self._in_blend = False
         self._last_blend_index = -1
         self._step_io.emit_event("complete", "blend_group")
@@ -278,7 +279,8 @@ class SteppingClientWrapper:
                     self._in_blend = True
                 result = method(*args, **{**kwargs, "r": 0.0})
                 if isinstance(result, int) and result >= 0:
-                    self._wrapped.wait_command(result)
+                    if not self._wrapped.wait_command(result):
+                        raise TimeoutError("Robot command completion was not confirmed")
                 if self._step_io.check_should_pause():
                     self._step_io.wait_for_step_or_play()
                 return result
@@ -302,7 +304,8 @@ class SteppingClientWrapper:
             result = method(*args, **kwargs)
 
             if isinstance(result, int) and result >= 0:
-                self._wrapped.wait_command(result)
+                if not self._wrapped.wait_command(result):
+                    raise TimeoutError("Robot command completion was not confirmed")
 
             self._step_io.emit_event("complete", name)
             self._step_io.increment_step_count()
@@ -362,7 +365,8 @@ class AsyncSteppingClientWrapper:
         if not self._in_blend:
             return
         if self._last_blend_index >= 0:
-            await self._wrapped.wait_command(self._last_blend_index)
+            if not await self._wrapped.wait_command(self._last_blend_index):
+                raise TimeoutError("Robot command completion was not confirmed")
         self._in_blend = False
         self._last_blend_index = -1
         self._step_io.emit_event("complete", "blend_group")
@@ -420,7 +424,8 @@ class AsyncSteppingClientWrapper:
                     self._in_blend = True
                 result = await method(*args, **{**kwargs, "r": 0.0})
                 if isinstance(result, int) and result >= 0:
-                    await self._wrapped.wait_command(result)
+                    if not await self._wrapped.wait_command(result):
+                        raise TimeoutError("Robot command completion was not confirmed")
                 if self._step_io.check_should_pause():
                     await self._step_io.wait_for_step_or_play_async()
                 return result
@@ -439,7 +444,8 @@ class AsyncSteppingClientWrapper:
             self._step_io.emit_event("start", name)
             result = await method(*args, **kwargs)
             if isinstance(result, int) and result >= 0:
-                await self._wrapped.wait_command(result)
+                if not await self._wrapped.wait_command(result):
+                    raise TimeoutError("Robot command completion was not confirmed")
             self._step_io.emit_event("complete", name)
             self._step_io.increment_step_count()
 

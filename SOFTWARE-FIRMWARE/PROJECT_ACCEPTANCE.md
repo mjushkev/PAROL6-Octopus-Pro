@@ -224,3 +224,18 @@ SHA256 `0284414485ed923ad3bc7d5ffe4bf3e44a870371c6210aeb84868168cb84d801`.
 The existing `FIRMWARE.CUR` was preserved at 63,656 bytes with SHA256
 `4636923f2866e48af27657476a4b4336a0bcf26558e689e8ac172e2b01e869e8`. This is
 card staging only; no MCU flash, Reset, Home, or motion was performed.
+
+
+## 2026-11-06 approved audit implementation (RC24)
+
+Owner approved all 20 audit findings. Work is isolated on `codex/approved-audit-fixes`;
+source baseline tag `pre-audit-20261106` and external recovery backup preserve
+RC23, saved/runtime programs, settings and pre-existing mechanical edits. See
+`docs/AUDIT_IMPLEMENTATION.md` (repository root) for details and rollback.
+RC24 adds effective calibration identity 35C6EEA7 while retaining profile CRC
+9B106D49, all selected hardware settings, limits, homing groups/rates and Ready caps.
+The new host requires matching RC24 firmware. Image built/verified offline:
+64,588 bytes, SHA256 9c01361ef8785df1d9214d7a7e56d38f8b352be2bf6bbe42af0bd9e060ecd023.
+No new SD staging or physical installation is claimed. The existing hardware
+host session was left running; only separate fake-controller/UI instances were
+started for HTTP smoke checks. Deployment and physical acceptance remain pending.

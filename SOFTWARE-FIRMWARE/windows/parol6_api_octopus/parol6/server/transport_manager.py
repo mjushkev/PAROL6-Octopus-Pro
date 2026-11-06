@@ -40,6 +40,8 @@ class TransportManager:
         self._shutdown_event = shutdown_event
         self.serial_port = serial_port
         self.serial_baudrate = serial_baudrate
+        selected = os.getenv("PAROL6_TRANSPORT", "octopus-buffered").strip().lower()
+        self._hardware_transport_type = selected if selected != "mock" else "octopus-buffered"
 
         self.transport: SerialTransport | MockSerialTransport | OctopusBufferedTransport | None = None
         self.first_frame_received = False
@@ -172,15 +174,21 @@ class TransportManager:
                 logger.debug("Error disconnecting transport before switch: %s", e)
 
         self.serial_port = port
+        os.environ["PAROL6_FAKE_SERIAL"] = "0"
+        self.first_frame_received = False
 
         try:
             self.transport = create_and_connect_transport(
+                transport_type=self._hardware_transport_type,
                 port=port,
                 baudrate=self.serial_baudrate,
                 auto_find_port=False,
             )
             if self.transport and self.transport.is_connected():
                 self.first_frame_received = False
+                if not self._wait_for_first_frame(timeout=0.5):
+                    self.disconnect()
+                    return False
                 logger.info("Serial switched to port %s", port)
                 return True
         except Exception as e:
@@ -204,7 +212,7 @@ class TransportManager:
 
         # Skip if already in the desired mode
         already_simulator = isinstance(self.transport, MockSerialTransport)
-        if enable == already_simulator and self.transport is not None:
+        if enable == already_simulator and self.is_connected():
             logger.debug("Already in simulator mode=%s, skipping switch", mode_str)
             return True, None
 
@@ -219,6 +227,7 @@ class TransportManager:
                     logger.debug("Transport disconnect: %s", e)
 
             self.transport = create_and_connect_transport(
+                transport_type="mock" if enable else self._hardware_transport_type,
                 port=self.serial_port,
                 baudrate=self.serial_baudrate,
                 auto_find_port=True,
@@ -236,14 +245,13 @@ class TransportManager:
                         "Failed to sync simulator from controller state: %s", e
                     )
 
-            if self.transport:
+            if self.transport and self.transport.is_connected():
                 self.first_frame_received = False
                 logger.info("Simulator mode toggled to %s", "on" if enable else "off")
 
                 if not self._wait_for_first_frame(timeout=0.5):
-                    logger.warning(
-                        "Timeout waiting for first frame after SIMULATOR toggle"
-                    )
+                    self.disconnect()
+                    return False, "No valid feedback after transport switch"
 
                 return True, None
 

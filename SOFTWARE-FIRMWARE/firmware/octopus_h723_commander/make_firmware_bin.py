@@ -72,14 +72,22 @@ def main() -> int:
     digest = hashlib.sha256(binary).hexdigest()
     manifest = {
         "schema": "parol6.firmware-release.v1",
-        "firmware": "1.0.0-commander-rc23",
+        "firmware": "1.0.0-commander-rc24",
         "board": "BTT_OCTOPUS_PRO_V1_1_H723ZE",
         "application_origin": "0x08020000",
         "owner_profile_crc32c": "0x9B106D49",
         "size_bytes": len(binary),
         "sha256": digest,
         "sd_filename": "firmware.bin",
-        "rollback": "0.9.1-motion-rc",
+        "rollback": {
+            "source_tag": "pre-audit-20261106",
+            "host_commit": "3a692b493b45ccb6fc31bd67765d24041d21ed2c",
+            "firmware": "1.0.0-commander-rc23",
+            "firmware_sha256": "70070465764447ffdd93324d7bd4f0c0e6e460be10943ff684e2446cb9928252",
+            "physical_installation_verified": False,
+            "instruction": "Restore host and firmware together; see docs/AUDIT_IMPLEMENTATION.md",
+        },
+        "effective_calibration_crc32c": "0x35C6EEA7",
         "physical_validation": "required_before_release",
     }
     args.manifest.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")

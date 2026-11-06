@@ -189,11 +189,8 @@ class SegmentPlayer:
                 state.action_state = ActionState.ERROR
                 state.action_current = ""
                 state.action_params = ""
-                self._active = None
                 # Halt: cancel all remaining planned work
-                self._buffer.clear()
-                self._planner.cancel()
-                self._drain_planner_queue(state)
+                self.cancel(state)
                 return False
 
             # Unknown segment type
@@ -294,10 +291,7 @@ class SegmentPlayer:
         state.action_current = ""
         state.action_params = ""
         state.action_state = ActionState.ERROR
-        self._active = None
-        self._buffer.clear()
-        self._planner.cancel()
-        self._drain_planner_queue(state)
+        self.cancel(state)
 
     def _world_guard(
         self, seg: Segment, steps: np.ndarray, state: ControllerState
@@ -337,10 +331,7 @@ class SegmentPlayer:
             state.action_state = ActionState.ERROR
             state.action_current = ""
             state.action_params = ""
-            self._active = None
-            self._buffer.clear()
-            self._planner.cancel()
-            self._drain_planner_queue(state)
+            self.cancel(state)
             return False
         return True
 
@@ -352,6 +343,8 @@ class SegmentPlayer:
                                             state.next_command_index - 1)
         self._active = None
         self._step = 0
+        self._settling = False
+        self._settle_ticks = 0
         self._inline_cmd = None
         self._inline_activated = False
         self._buffer.clear()

@@ -8,6 +8,7 @@ capabilities and exact owner-profile checksum.
 from __future__ import annotations
 
 import logging
+import json
 import time
 
 import numpy as np
@@ -29,6 +30,7 @@ from parol6.protocol.octopus_buffered import (
     Status,
     StreamDecoder,
     crc32c,
+    calibration_fingerprint,
     decode_ack,
     decode_error,
 )
@@ -86,6 +88,7 @@ class OctopusBufferedTransport:
         self._queue_depth = 0
         self._queue_capacity = 0
         self._profile_crc = crc32c(PROFILE.path.read_bytes())
+        self._calibration_crc = calibration_fingerprint(json.loads(PROFILE.path.read_text())["joints"])
         self._capabilities = Capability(0)
         self._last_tx_monotonic = 0.0
         self._fault_latched = False
@@ -133,7 +136,7 @@ class OctopusBufferedTransport:
             if hasattr(self.serial, "reset_input_buffer"):
                 self.serial.reset_input_buffer()
             self._decoder = StreamDecoder()
-            request = Hello(REQUIRED_CAPABILITIES, 0, 250, self._profile_crc)
+            request = Hello(REQUIRED_CAPABILITIES, 0, 250, self._profile_crc, self._calibration_crc)
             hello_packet = self._next_packet(MessageType.HELLO, request.encode())
             self.serial.write(hello_packet.encode())
             deadline = time.perf_counter() + self.HANDSHAKE_TIMEOUT_S
@@ -153,6 +156,10 @@ class OctopusBufferedTransport:
                         raise ProtocolError(f"firmware lacks required P6B1 capabilities: {missing!s}")
                     if response.profile_crc32c != self._profile_crc:
                         raise ProtocolError("firmware owner-profile checksum does not match Commander")
+                    if response.calibration_crc32c != self._calibration_crc:
+                        raise ProtocolError(
+                            f"effective firmware calibration mismatch: board={response.calibration_crc32c:08X} "
+                            f"owner={self._calibration_crc:08X}; inspect stored calibration before motion")
                     self._queue_capacity = response.queue_capacity
                     self._capabilities = response.capabilities
 

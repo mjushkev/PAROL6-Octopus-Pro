@@ -9,6 +9,8 @@ context. Running or resuming actuates the robot, so they pass the full
 from __future__ import annotations
 
 import asyncio
+import hashlib
+from waldo_commander.state import ui_state
 
 import waldoctl
 
@@ -42,7 +44,10 @@ async def run_active() -> None:
     if is_any_program_running():
         raise RuntimeError("a program is already running; stop it first")
     _ensure_active()
-    require_actuation("run the active program")
+    textarea = ui_state.active_textarea
+    source = textarea.value if textarea else ""
+    require_actuation("run the active program", program_id=waldoctl.commander.programs.active_id,
+                      source_sha256=hashlib.sha256(source.encode("utf-8")).hexdigest())
     with _page_client():
         await script_exec.start()
 
@@ -69,7 +74,8 @@ async def resume_active() -> None:
 
     Resuming actuates the robot, so it passes the full actuation gate.
     """
-    require_actuation("resume the active program")
+    require_actuation("resume the active program", program_id=script_exec.launching_tab_id,
+                      run_id=script_exec._step_session_id)
     with _page_client():
         playback.set_script_playing(True)
 

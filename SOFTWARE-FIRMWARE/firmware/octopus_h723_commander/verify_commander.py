@@ -3,6 +3,7 @@ Import("env")
 from pathlib import Path
 import json
 import re
+import struct
 from elftools.elf.elffile import ELFFile
 
 APPLICATION_ORIGIN = 0x08020000
@@ -38,6 +39,22 @@ def verify_firmware(source, target, env):
     home_fault_context = (project_dir / "include" / "home_fault_context.hpp").read_text(encoding="utf-8")
     owner_profile_path = project_dir.parent.parent / "config" / "robot.mattj.calibrated.json"
     owner_profile = json.loads(owner_profile_path.read_text(encoding="utf-8"))
+    effective_bytes = bytearray()
+    for joint in owner_profile["joints"]:
+        flags = 49 | (2 if joint["home_raw"] == "+" else 0)
+        flags |= 4 if joint["positive_raw"] == "+" else 0
+        flags |= 8 if joint["sensor_active_level"] == "HIGH" else 0
+        effective_bytes.extend(struct.pack("<iiHB", round(joint["minimum_deg"] * 1000),
+                                           round(joint["maximum_deg"] * 1000),
+                                           joint["pulses_per_degree"], flags))
+    fingerprint = 0xFFFFFFFF
+    for byte in effective_bytes:
+        fingerprint ^= byte
+        for _ in range(8):
+            fingerprint = (fingerprint >> 1) ^ (0x82F63B78 if fingerprint & 1 else 0)
+    fingerprint ^= 0xFFFFFFFF
+    if f"kOwnerCalibrationCrc32c = 0x{fingerprint:08X}U" not in application:
+        raise RuntimeError("Effective calibration fingerprint differs from owner profile")
     owner_j2 = owner_profile["joints"][1]
     if owner_j2.get("home_raw") != "-" or owner_j2.get("sensor_active_level") != "LOW":
         raise RuntimeError("J2 home safety constants do not match the selected owner profile")
@@ -56,7 +73,7 @@ def verify_firmware(source, target, env):
     protocol = (project_dir / "src" / "p6b1_protocol.cpp").read_text(encoding="utf-8")
     protocol_header = (project_dir / "include" / "p6b1_protocol.hpp").read_text(encoding="utf-8")
     platform_config = (project_dir / "platformio.ini").read_text(encoding="utf-8")
-    if 'PAROL6_FIRMWARE_VERSION="1.0.0-commander-rc23"' not in platform_config:
+    if 'PAROL6_FIRMWARE_VERSION="1.0.0-commander-rc24"' not in platform_config:
         raise RuntimeError("Commander version macro is not pinned")
     for invariant in (
         "steppers[axis]->runSpeedToPosition()", "checked_limits.accept",

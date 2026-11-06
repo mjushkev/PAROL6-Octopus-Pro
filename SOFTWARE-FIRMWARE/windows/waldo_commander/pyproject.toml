@@ -14,6 +14,7 @@ dependencies = [
   "scipy>=1.10",
   "xxhash>=3.0.0",
   "pyserial>=3.5",
+  "pywin32>=312; platform_system == 'Windows'",
   "numpy-stl>=3.0.0",
   "waldoctl @ git+https://github.com/Jepson2k/waldoctl.git@v0.7.0",
   "opencv-python-headless>=4.8",
@@ -28,11 +29,8 @@ dependencies = [
   "pinokin @ https://github.com/Jepson2k/pinokin/releases/download/v0.1.8/pinokin-0.1.8-cp313-cp313-macosx_15_0_arm64.whl ; python_version == '3.13' and platform_system == 'Darwin' and platform_machine == 'arm64'",
   "pinokin @ https://github.com/Jepson2k/pinokin/releases/download/v0.1.8/pinokin-0.1.8-cp314-cp314-macosx_15_0_arm64.whl ; python_version == '3.14' and platform_system == 'Darwin' and platform_machine == 'arm64'",
 
-  # Windows AMD64
-  "pinokin @ https://github.com/Jepson2k/pinokin/releases/download/v0.1.8/pinokin-0.1.8-cp311-cp311-win_amd64.whl ; python_version == '3.11' and platform_system == 'Windows' and platform_machine == 'AMD64'",
-  "pinokin @ https://github.com/Jepson2k/pinokin/releases/download/v0.1.8/pinokin-0.1.8-cp312-cp312-win_amd64.whl ; python_version == '3.12' and platform_system == 'Windows' and platform_machine == 'AMD64'",
-  "pinokin @ https://github.com/Jepson2k/pinokin/releases/download/v0.1.8/pinokin-0.1.8-cp313-cp313-win_amd64.whl ; python_version == '3.13' and platform_system == 'Windows' and platform_machine == 'AMD64'",
-  "pinokin @ https://github.com/Jepson2k/pinokin/releases/download/v0.1.8/pinokin-0.1.8-cp314-cp314-win_amd64.whl ; python_version == '3.14' and platform_system == 'Windows' and platform_machine == 'AMD64'",
+  # Windows portable owner runtime (installed from vendor/pinokin-pure)
+    "pinokin==0.1.8; platform_system == 'Windows'",
 
   # Linux x86_64
   "pinokin @ https://github.com/Jepson2k/pinokin/releases/download/v0.1.8/pinokin-0.1.8-cp311-cp311-manylinux_2_39_x86_64.whl ; python_version == '3.11' and platform_system == 'Linux' and platform_machine == 'x86_64'",
@@ -87,6 +85,7 @@ extra-paths = ["PAROL6-python-API"]
 invalid-argument-type = "ignore"
 
 [tool.setuptools_scm]
+fallback_version = "1.0.0rc24"
 # Version comes from the latest git tag reachable from HEAD.
 
 # ---- Pytest configuration ----

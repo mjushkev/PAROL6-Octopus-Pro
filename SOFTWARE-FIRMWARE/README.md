@@ -1,7 +1,7 @@
 # PAROL6 owner controller stack
 
 The active application is the Windows **Waldo Commander fork + PAROL6 API fork +
-Octopus H723 Commander firmware**. Current source: **RC23**. Earlier Web Serial,
+Octopus H723 Commander firmware**. Current source: **RC24**. Earlier Web Serial,
 calibration, safe-core and bridge prototypes are retained for engineering history;
 they are not interchangeable with the active P6B1 controller.
 

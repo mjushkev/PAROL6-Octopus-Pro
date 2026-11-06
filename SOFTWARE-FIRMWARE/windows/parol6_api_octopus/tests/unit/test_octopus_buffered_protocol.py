@@ -20,7 +20,7 @@ def point(value: int) -> Setpoint:
 def hello(sequence: int = 1) -> Packet:
     return Packet(
         MessageType.HELLO, sequence,
-        Hello(REQUIRED_CAPABILITIES, 128, 250, PROFILE_CRC).encode(),
+        Hello(REQUIRED_CAPABILITIES, 128, 250, PROFILE_CRC, 0x35C6EEA7).encode(),
     )
 
 
