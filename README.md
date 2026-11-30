@@ -2,7 +2,7 @@
 
 **A six-axis desktop robot, adapted to an Octopus Pro H723 controller and a Windows motion-control stack.**
 
-[![Firmware](https://img.shields.io/badge/firmware-RC24-blue)](docs/CURRENT_BUILD.md)
+[![Firmware](https://img.shields.io/badge/firmware-RC25-blue)](docs/CURRENT_BUILD.md)
 [![Host](https://img.shields.io/badge/host-Windows%20%2B%20Python-blue)](docs/SETUP.md)
 [![Checks](https://github.com/mjushkev/PAROL6-Octopus-Pro/actions/workflows/validate.yml/badge.svg)](https://github.com/mjushkev/PAROL6-Octopus-Pro/actions)
 [![License](https://img.shields.io/badge/license-GPLv3-green)](LICENSE)

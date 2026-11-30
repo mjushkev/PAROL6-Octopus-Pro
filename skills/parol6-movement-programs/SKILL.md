@@ -178,7 +178,7 @@ merely record an error message or turn a workaround into an unrelated constraint
   in CR_OPEN mode, and this does not solve torque or motor heating problems.
   Report the queried TCP offset on errors instead of assuming +Z80 was applied.
 - **Firmware/host rate-envelope mismatch (RC21):** `speed=1` uses the owner
-  profile's 45 deg/s ceiling for every joint. If the firmware keeps an older
+  profile's configured per-joint ceiling (45 deg/s at the historical RC21 stage). If the firmware keeps an older
   lower Servo42C pulse cap for J1/J2, a valid second move can latch
   `FAULT_LATCHED (detail=128)` when its sampled J1 rate exceeds that stale cap.
   Keep the host planner and firmware pulse ceilings synchronized (J1=5,130 and
@@ -232,7 +232,7 @@ the press; Step sends one selected increment on normal release. Teach by jogging
 to a stationary point, releasing, then using the camera. Do not describe a hold
 as enqueuing incremental moves. Owner's unresolved J6 idle heating and improved
 but not qualified J2 loaded stalling do not establish higher usable limits;
-current owner-selected envelope is45deg/s120deg/s2. Current source is RC23;
+current owner-selected envelope is RC25 at 80% upstream angular limits;
 match its host/firmware capability contract before motion. Do not substitute stock API motor
 step rates for this build's calibrated pulse-per-degree ratios.
 
@@ -277,3 +277,27 @@ First-command regression: controller indices begin at0. Cancellation/completion 
   and limits against the owner profile. A mismatch requires investigation;
   do not weaken the handshake, rewrite stored calibration, or auto-home.
   A built image does not establish that RC24 is installed on the board.
+
+
+## RC25 speed configuration (2026-11-29)
+
+Current maximum joint speeds in J1–J6 order: [105.46875, 56.25, 79.578947, 112.5, 112.5, 121.5] deg/s; acceleration is three times each value. Cartesian maxima are 160 mm/s, 80 deg/s, 440 mm/s², 220 deg/s². SPEED=1 and ACCEL=1 request these configured limits, already 80% upstream; do not apply another .8 automatically. Jogging retains its separate .8 speed scaling. Existing scripts run faster at unchanged fractions. Match RC25 firmware/profile CRC 715F0746 and UPSTREAM_80_ENVELOPE before motion. Read docs/SPEED_ENVELOPE_RC25.md and the active profile; older 45/120 notes are historical. Homing is unchanged; Ready fractions remain .50/.25. Preserve J6 freewheel, and never assume its counted angle stays physically valid if displaced at rest.
+
+
+## Fixed-rate endpoint sampling (2026-11-29)
+
+A taught joint path at high acceleration can fail with INVALID_PAYLOAD at its final samples if TOPPRA duration is not an integer multiple of the 10 ms controller interval. The host must retain every full control tick before appending the exact endpoint: ceil(duration/dt)+1 samples, not floor(duration/dt)+1. The former code skipped one regular sample and compressed final deceleration, exceeding the firmware second-difference bound. Do not alter taught positions, loosen firmware limits, add retries, or lower program speed to conceal this defect. Regression test_interview_endpoint_sampling.py replays all five interview moves at .5/.8/1.0 through the real planner and production C++ StreamLimits validator, including stationary endpoint ticks. This is a host repair; RC25 firmware stays unchanged.
+
+
+### Cartesian planning pauses (2026-11-29)
+If straight-line moves pause between commands, measure planner time separately
+from deliberate r=0 endpoint stops. The portable backend now shares compiled
+FK/geometric Jacobians and an analytic weighted pose derivative between live
+planning and preview; startup warms Cartesian kernels. Do not reintroduce
+per-program full trajectory preflights or numerical differentiation wrappers.
+Held-jog input suppresses/cancels preview work even when a status sample shows
+zero speed. Preserve the 100 ms jog deadman timeout; do not lengthen it to hide
+UI stalls. Offline math equivalence and firmware stream validation live in
+test_preview_kinematics.py, test_stutter_regressions.py and
+test_interview_endpoint_sampling.py. Physical smoothness still requires an
+owner-supervised check; offline benchmarks cannot prove it.

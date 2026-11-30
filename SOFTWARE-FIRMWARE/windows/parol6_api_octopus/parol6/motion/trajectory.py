@@ -559,8 +559,10 @@ class TrajectoryBuilder:
                 n_points,
             )
 
-            # Sample at control rate, including the exact endpoint
-            n_output = max(2, int(np.floor(duration / self.dt)) + 1)
+            # Keep every full control tick before the exact endpoint. Using
+            # floor here skips the last regular sample and compresses up to
+            # two ticks of deceleration into one firmware interval.
+            n_output = max(2, int(np.ceil(duration / self.dt)) + 1)
             times = np.arange(n_output - 1) * self.dt
             trajectory_rad = np.empty((n_output, 6), dtype=np.float64)
             trajectory_rad[:-1] = jnt_traj(times)

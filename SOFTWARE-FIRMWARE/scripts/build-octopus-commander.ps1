@@ -17,7 +17,7 @@ if (-not $Python) {
 if (-not $Python) { throw "Pass -Python with an interpreter containing platformio and pyelftools. See docs/SETUP.md." }
 $elf = Join-Path $project ".pio\build\octopus_h723_commander\firmware.elf"
 $binary = Join-Path $project ".pio\build\octopus_h723_commander\firmware.bin"
-$release = Join-Path $repoRoot "dist\commander-1.0.0-rc24"
+$release = Join-Path $repoRoot "dist\commander-1.0.0-rc25-upstream80"
 
 if (-not $env:PLATFORMIO_CORE_DIR) { $env:PLATFORMIO_CORE_DIR = Join-Path $env:USERPROFILE ".platformio" }
 & $Python -c "import platformio; from elftools.elf.elffile import ELFFile"

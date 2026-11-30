@@ -302,3 +302,13 @@ def test_timing_quantization_never_exceeds_firmware_speed_limits() -> None:
             bounded.speeds_steps_s, transport.SPEED_LIMITS_STEPS_S, strict=True
         )
     )
+
+
+def test_transport_refuses_previous_motion_envelope(monkeypatch):
+    from parol6.protocol.octopus_buffered import Capability
+    simulator = BufferedControllerSimulator(profile_crc32c=crc32c(PROFILE.path.read_bytes()))
+    simulator.capabilities &= ~Capability.UPSTREAM_80_ENVELOPE
+    install_fake(monkeypatch, simulator)
+    transport = OctopusBufferedTransport(port="FAKE")
+    assert not transport.connect()
+    assert not transport.is_connected()

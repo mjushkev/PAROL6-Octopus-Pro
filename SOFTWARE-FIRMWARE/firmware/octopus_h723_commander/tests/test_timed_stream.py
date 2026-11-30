@@ -19,6 +19,11 @@ def test_actual_stepper_tracking_and_limits(tmp_path):
   # upstream library for this native-only harness; the MCU build stays pinned.
   lib=ROOT.parents[2]/'PAROL6 control board main software/lib/AccelStepper-master/src'
  code=(ROOT/'tests/timed_stream_harness.cpp').read_text().replace('// PRODUCTION_FUNCTIONS',function((ROOT/'src/main.cpp').read_text()))
+ source=(ROOT/'src/main.cpp').read_text()
+ for name in ('kServoMaximumPulseRate', 'kCoordinatedMaximumDegreesPerSecond', 'kCoordinatedMaximumAccelerationDegreesPerSecond2'):
+  body=re.search(name+r' = \{([^}]+)',source).group(1)
+  code=re.sub(name+r'\{[^}]+}',name+'{'+body+'}',code)
+ code=code.replace('max_speed[a]=45*kPulsesPerDegree[a];max_accel[a]=120*kPulsesPerDegree[a];','max_speed[a]=kCoordinatedMaximumDegreesPerSecond[a]*kPulsesPerDegree[a];max_accel[a]=kCoordinatedMaximumAccelerationDegreesPerSecond2[a]*kPulsesPerDegree[a];')
  generated=tmp_path/'timed.cpp';generated.write_text(code)
  exe=tmp_path/'timed.exe'
  subprocess.run([compiler,'-std=c++17','-DARDUINO=10800','-I'+str(ROOT/'tests'),'-I'+str(ROOT/'include'),'-I'+str(lib),str(generated),str(lib/'AccelStepper.cpp'),'-o',str(exe)],check=True,timeout=60)

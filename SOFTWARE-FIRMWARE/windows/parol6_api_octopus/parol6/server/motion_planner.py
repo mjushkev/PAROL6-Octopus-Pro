@@ -573,6 +573,20 @@ class PlannerWorker:
 # ---------------------------------------------------------------------------
 
 
+def warmup_cartesian_planner() -> None:
+    """Compile math on a synthetic path; no client, queue or hardware access."""
+    from parol6 import PAROL6_ROBOT
+    from parol6.hardware_profile import PROFILE
+    from parol6.motion.trajectory import JointPath, TrajectoryBuilder
+    seed = np.deg2rad(PROFILE.default_work_pose_deg)
+    end = seed.copy()
+    end[0] += .001
+    poses = [PAROL6_ROBOT.robot.fkine(q) for q in np.linspace(seed, end, 4)]
+    path = JointPath.from_poses(poses, seed)
+    TrajectoryBuilder(path, 'toppra', velocity_frac=.1, accel_frac=.1,
+                      cart_vel_limit=.01).build()
+
+
 def motion_planner_main(
     command_queue: multiprocessing.Queue,
     segment_queue: multiprocessing.Queue,
@@ -612,6 +626,9 @@ def motion_planner_main(
         except (NotImplementedError, AttributeError, OSError, psutil.Error) as e:
             logger.debug("Planner worker affinity unchanged: %s", e)
 
+    # Warm Cartesian planning before accepting live work. Compiling its first
+    # kernels between program moves can otherwise take several seconds.
+    warmup_cartesian_planner()
     worker = PlannerWorker(segment_queue)
 
     # Signal the parent that the heavy spawn startup (imports + planner build) is

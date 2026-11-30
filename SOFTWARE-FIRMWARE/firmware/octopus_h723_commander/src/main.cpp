@@ -29,11 +29,11 @@ constexpr std::array<std::uint16_t, 6> kRunCurrentMa = {
     0U, 0U, 700U, 700U, 700U, 450U};
 constexpr std::uint16_t kMicrosteps = 16U;
 // J1/J2 Servo42Cs run MStep=32 in CR_OPEN. These pulse ceilings match the
-// owner-selected 45 deg/s motion envelope used by the host planner and J3-J6
-// (J1=5130 pulses/s, J2=16020 pulses/s). An 8 us STEP pulse remains below the
+// owner-selected 80% upstream angular envelope converted to measured pulses
+// (J1=12023.4375 pulses/s, J2=20025 pulses/s). An 8 us STEP pulse remains below the
 // Servo42C command rate while preserving the opto-less 3.3 V logic interface.
-constexpr std::array<float, 2> kServoMaximumPulseRate = {5130.0F, 16020.0F};
-constexpr float kJ2MaximumPulseAcceleration = 34176.0F;
+constexpr std::array<float, 2> kServoMaximumPulseRate = {12023.4375F, 20025.0F};
+constexpr float kJ2MaximumPulseAcceleration = 60075.0F;
 constexpr std::uint16_t kServoPulseWidthUs = 8U;
 constexpr std::uint16_t kTmcPulseWidthUs = 8U;
 constexpr float kSenseResistorOhms = 0.11F;
@@ -43,7 +43,7 @@ constexpr std::size_t kLineCapacity = 127U;
 constexpr std::uint8_t kDebounceSamples = 8U;
 constexpr std::uint32_t kHostMotionTimeoutMs = 2000U;
 constexpr std::uint32_t kP6b1WatchdogMs = 250U;
-constexpr std::uint32_t kP6b1ProfileCrc32c = 0x9B106D49U;
+constexpr std::uint32_t kP6b1ProfileCrc32c = 0x715F0746U;
 constexpr std::uint32_t kOwnerCalibrationCrc32c = 0x35C6EEA7U;
 constexpr std::size_t kP6b1QueueCapacity = 512U;
 constexpr std::uint32_t kP6b1StatusPeriodMs = 20U;
@@ -74,12 +74,12 @@ constexpr std::size_t kJ5Axis = 4U;
 constexpr std::int32_t kJ5PostHomeStandbyMilliDegrees = -50000;
 constexpr std::uint32_t kMinimumCoordinatedDurationMs = 500U;
 constexpr std::uint32_t kMaximumCoordinatedDurationMs = 60000U;
-// Owner-selected 100% motion stage for all joints: the owner-selected
-// 45 deg/s and 120 deg/s^2 reference envelope.
+// 80% upstream angular limits; see hardware_profile.py for pinned provenance.
+// Homing/diagnostic profiles remain independent of this program envelope.
 constexpr std::array<float, 6> kCoordinatedMaximumDegreesPerSecond = {
-    45.0F, 45.0F, 45.0F, 45.0F, 45.0F, 45.0F};
+    105.46875F, 56.25F, 79.578947F, 112.5F, 112.5F, 121.5F};
 constexpr std::array<float, 6> kCoordinatedMaximumAccelerationDegreesPerSecond2 = {
-    120.0F, 120.0F, 120.0F, 120.0F, 120.0F, 120.0F};
+    316.40625F, 168.75F, 238.736842F, 337.5F, 337.5F, 364.5F};
 
 constexpr std::array<std::uint32_t, 6> kStepPins = {
     PF13, PG0, PF11, PG4, PF9, PC13};
@@ -553,10 +553,15 @@ bool configure_tmc(std::size_t axis, std::uint8_t& connection,
   driver.I_scale_analog(false);
   driver.toff(4);
   driver.blank_time(24);
-  driver.rms_current(kRunCurrentMa[axis], 0.35F);
+  const bool freewheel_at_standstill = axis == 5U;  // J6 wrist roll only
+  driver.rms_current(kRunCurrentMa[axis], freewheel_at_standstill ? 0.0F : 0.35F);
   driver.microsteps(kMicrosteps);
   driver.en_spreadCycle(false);
   driver.pwm_autoscale(true);
+  if (freewheel_at_standstill) {
+    // In StealthChop, IHOLD=0 plus FREEWHEEL=1 opens both coils after standstill.
+    driver.freewheel(1U);
+  }
   driver.GSTAT(0b111U);
   const auto ifcnt_after = driver.IFCNT();
   version = driver.version();
@@ -2087,8 +2092,9 @@ void p6_start_next_home_axis() {
   // Validate the entire stage before scheduling any pulses.
   for (std::size_t axis = 0U; axis < 6U; ++axis) {
     if (!(group & (1U << axis))) continue;
-    if ((axis == 0U && !p6_j1_auto_home) ||
-        (axis == 5U && !kJ6SensorHomeEnabled)) continue;
+    // Manual J6 reference skips the sensor seek, but its TMC must still
+    // receive run current and standstill freewheel before streamed motion.
+    if (axis == 0U && !p6_j1_auto_home) continue;
     if (!home_configured[axis] || !watchdog_ready || !preflight_axis(axis)) {
       p6_record_home_failure(
           axis, HomePhase::none,

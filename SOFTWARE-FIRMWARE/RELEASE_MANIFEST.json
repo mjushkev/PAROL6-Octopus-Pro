@@ -1,31 +1,48 @@
 {
   "schema": "parol6.project-state.v2",
-  "as_of": "2026-11-06",
+  "as_of": "2026-11-29",
   "release_ready": false,
-  "current_source": "1.0.0-commander-rc24",
+  "current_source": "1.0.0-commander-rc25-upstream80",
   "board": "BTT_OCTOPUS_PRO_V1_1_H723ZE",
-  "owner_profile_crc32c": "0x9B106D49",
-  "owner_profile_sha256": "6ad5b9741264758bfcf9ed849a8d12ab8f0461631a94343098c5138930df95c6",
+  "owner_profile_crc32c": "0x715F0746",
+  "owner_profile_sha256": "9cd6c8c17e541a9e6d69dcd686dbb7a5414c46ae30a6f446dbfec503286cc394",
   "current_artifact": {
-    "path": "dist/commander-1.0.0-rc24/firmware.bin",
-    "size_bytes": 64588,
-    "sha256": "9c01361ef8785df1d9214d7a7e56d38f8b352be2bf6bbe42af0bd9e060ecd023",
+    "path": "dist/commander-1.0.0-rc25-upstream80/firmware.bin",
+    "size_bytes": 64620,
+    "sha256": "d3ca2a234f2f9e9719c9f8a11f2c87d07ba16c4696f63a743a3013c602c0d36c",
     "tracked_in_git": false,
     "build_verified": true,
-    "sd_readback_verified": false,
+    "sd_readback_verified": true,
     "installation_verified": false,
-    "physical_validation": "pending"
+    "physical_validation": "pending at new envelope",
+    "sd_staged_date": "2026-11-29"
   },
   "current_host": {
     "ui": "windows/waldo_commander",
     "backend": "windows/parol6_api_octopus",
     "launcher": "windows/Start-PAROL6-Commander.ps1",
     "default_com_port": "COM4",
-    "required_capability": "EFFECTIVE_CALIBRATION"
+    "required_capability": "UPSTREAM_80_ENVELOPE",
+    "profile_handshake_verified": "2026-11-29 COM4 profile 715F0746",
+    "offline_checks_passed": 230
   },
   "known_limits": {
-    "joint_velocity_deg_s": 45,
-    "joint_acceleration_deg_s2": 120,
+    "joint_velocity_deg_s": [
+      105.46875,
+      56.25,
+      79.57894736842105,
+      112.5,
+      112.5,
+      121.5
+    ],
+    "joint_acceleration_deg_s2": [
+      316.40625,
+      168.75,
+      238.73684210526315,
+      337.5,
+      337.5,
+      364.5
+    ],
     "home_travel_deg_s": 12,
     "home_latch_deg_s": 2.52,
     "ready_speed_cap": 0.5,
@@ -107,5 +124,7 @@
       "physical_validation": "pending"
     },
     "installation_verified": false
-  }
+  },
+  "speed_change_backup": "C:/Users/mattj/.cache/parol6-recovery/before-upstream80-20261129-210523",
+  "unresolved_runtime_fault": "2026-11-29 Home stage 2/2 J6 preflight failed twice, fault 128; sensor homing disabled; driver cause and motor power state unconfirmed"
 }

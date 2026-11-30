@@ -297,6 +297,17 @@ int main() {
   assert(failure_context.stage == 2U);
   assert(failure_context.reason == parol6::p6b1::HomeFailureReason::preflight);
   for (const auto& task : p6_home_tasks) assert(!task.running);
+  // Manual J6 zero still requires successful wrist driver setup before use.
+  p6_faults = 0;
+  p6_home_sequence_active = true;
+  failed_preflight_axis = 5;
+  p6_home_fault_context = 0;
+  p6_start_next_home_axis();
+  failure_context = parol6::p6b1::decode_home_fault_context(p6_home_fault_context);
+  assert(p6_faults && !p6_home_sequence_active && !homed[5]);
+  assert(failure_context.joint == 6U);
+  assert(failure_context.reason == parol6::p6b1::HomeFailureReason::preflight);
+  for (const auto& task : p6_home_tasks) assert(!task.running);
   failed_preflight_axis = -1;
   p6_j1_auto_home = false;
   const std::array<long, 6> expected_seek{270000, 124536, 95329, 237694, 259250, 270000};

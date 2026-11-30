@@ -239,3 +239,32 @@ The new host requires matching RC24 firmware. Image built/verified offline:
 No new SD staging or physical installation is claimed. The existing hardware
 host session was left running; only separate fake-controller/UI instances were
 started for HTTP smoke checks. Deployment and physical acceptance remain pending.
+
+
+2026-11-29: Started the current host in Hardware COM4 mode with attach-only/no automatic Home; HTTP 200 verified, COM4 absent. Staged RC24 to removable FAT32 FIRMWARE card D:/firmware.bin (64,588 bytes), flushed and verified SHA256 9c01361ef8785df1d9214d7a7e56d38f8b352be2bf6bbe42af0bd9e060ecd023. Existing FIRMWARE.CUR preserved on card and backed up to C:/Users/mattj/.cache/parol6-recovery/sd-before-rc24-20261129-195421. This is SD staging only; physical installation remains unverified. No Reset, Home or motion issued.
+
+
+2026-11-29 RC25 upstream80: owner reports all previous tests verified and requested 80% upstream speed/acceleration. Implemented matching angular/pulse envelopes and Cartesian limits; see docs/SPEED_ENVELOPE_RC25.md (repository root). Profile CRC 715F0746, geometric calibration 35C6EEA7. Preserves current J6 freewheel and homing. Built offline, not flashed, no motion or host restart. New-envelope physical tests remain pending.
+
+
+2026-11-29 RC25 SD staging: copied 64,620-byte firmware.bin to removable FAT32 FIRMWARE card D:/, flushed and read-back verified SHA256 d3ca2a234f2f9e9719c9f8a11f2c87d07ba16c4696f63a743a3013c602c0d36c. Prior card firmware backed up at C:/Users/mattj/.cache/parol6-recovery/sd-before-rc25-20261129-211300; FIRMWARE.CUR preserved. Physical installation remains unverified; no host restart or motion issued.
+
+
+2026-11-29 RC25 connection recovery: old host processes started before the speed update sent no UPSTREAM_80_ENVELOPE capability; firmware rejected HELLO with CAPABILITY_MISMATCH (16384). Restarted the disconnected services with attach-only/no-auto-home. COM4 now passes the P6B1 capability/profile handshake (715F0746); UI HTTP 200. Controller reports a retained firmware fault/position unknown; no Reset, Home or motion was issued. This verifies protocol compatibility, not binary readback or new-envelope physical performance.
+
+
+2026-11-29 interview.py INVALID_PAYLOAD reproduced offline at move 3: skipped final TOPPRA regular sample yielded J3 second difference 6 steps against limit 5.843663 steps. Replaced floor(duration/dt)+1 with ceil(duration/dt)+1, retaining every full tick before exact endpoint. Firmware limits and taught program unchanged. 215 offline regressions pass including all five moves at .5/.8/1 with production C++ stream validation. Portable and installed movement skills updated. Pre-restart read-only status twice showed homed, zero speeds, Ready angles and empty queue.
+
+Endpoint-sampling fix deployed to host: restart verified COM4 profile 715F0746, UI HTTP 200, attach without startup Reset. No physical program, Home or motion command issued during diagnosis/fix. Physical rerun of interview.py remains owner-supervised.
+
+
+2026-11-29 Commander performance: shared accelerated portable FK/Jacobian and analytic IK residual derivative; warm Cartesian planner at startup; held-jog previews cancelled/suppressed; disabled envelope regeneration skipped. Warm Cartesian planning measured 3.434–4.054 s before versus 0.575–0.771 s after offline. 224 regressions passed. Jog deadman and motion limits unchanged; no firmware changes. Physical stutter retest pending. See docs/PERFORMANCE_FIX_20261129.md.
+
+
+Host deployment: owner confirmed arm supported/motor power off. Read-only status showed zero speeds and empty queue. Restarted current controller and UI; HTTP 200. COM4 absent, so connection/physical retest pending. Initial UI startup attempted Reset (failed because COM4 absent); relaunched UI with the correct PAROL6_UI_ATTACH_ONLY=1. No Home or motion commands issued.
+
+
+2026-11-29 UI device-discovery fix (owner approved): Settings previously probed ten camera slots synchronously every ten seconds, including while hidden. Isolated measurement on this PC: 1447–1626 ms UI heartbeat gaps; background scan 23–24 ms. Settings now scans in an asyncio worker only while selected, caches results for ten seconds, shares pending work, discards hidden/closed-panel results, preserves selected serial/custom camera values, and skips unchanged dropdown updates. Initial dropdown construction no longer probes devices. Six new regressions cover responsiveness, overlap, caching, selection, cancellation, hiding, cleanup and discovery failure; total 230 focused checks passed. No firmware or motion changes. Backup: C:/Users/mattj/.cache/parol6-recovery/before-ui-discovery-fix-20261129. Read-only status showed zero speeds and empty queue before restarting only the UI in attach-only mode; controller process untouched. Physical smoothness confirmation remains pending.
+
+
+2026-11-29 publication handoff: RC25 protocol/profile handshake succeeded on COM4 at 22:40. Home failed at 22:41 on J6 preflight stage 2/2 twice; sensor homing remains disabled, driver checks remain required, detailed cause/motor power state unconfirmed. Recorded for laptop handoff; do not confuse this with a proven switch collision. No motion issued during publication.

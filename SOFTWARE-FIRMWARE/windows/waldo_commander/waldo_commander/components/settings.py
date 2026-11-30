@@ -1,6 +1,8 @@
 """Settings component for serial port, theme, and visualization preferences."""
 
 import logging
+import asyncio
+import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from typing import Any
@@ -56,6 +58,12 @@ class SettingsContent:
 
     def __init__(self, client: RobotClient) -> None:
         self.client = client
+        self._devices_visible = False
+        self._devices_closed = False
+        self._devices_generation = 0
+        self._device_scan = None
+        self._device_cache = ([], [])
+        self._device_cache_at = float('-inf')
         self._port_select: ui.select | None = None
         self._refresh_timer: ui.timer | None = None
         self._cam_select: ui.select | None = None
@@ -86,15 +94,62 @@ class SettingsContent:
             "jog_invert_y": bool(ng_app.storage.general.get("jog_invert_y", False)),
         }
 
-    def _refresh_serial_ports(self) -> None:
-        """Refresh the available serial ports in the dropdown."""
-        if self._port_select:
-            ports = get_available_serial_ports()
-            self._port_select.options = ports
-            self._port_select.update()
+    def set_devices_visible(self, visible: bool) -> None:
+        if visible != self._devices_visible:
+            self._devices_generation += 1
+        self._devices_visible = visible
+
+    async def _refresh_devices(self) -> None:
+        """Only discovery runs in a worker; widgets stay on the UI loop."""
+        if self._devices_closed or not self._devices_visible:
+            return
+        generation = self._devices_generation
+        if time.monotonic() - self._device_cache_at >= 10:
+            if self._device_scan is None:
+                self._device_scan = asyncio.create_task(asyncio.to_thread(
+                    lambda: (get_available_serial_ports(), enumerate_video_devices())))
+            scan = self._device_scan
+            try:
+                result = await asyncio.shield(scan)
+            except asyncio.CancelledError:
+                # A worker cannot be cancelled; retain it to prevent overlap.
+                raise
+            except Exception:
+                logger.warning("Device discovery failed; retaining device choices", exc_info=True)
+                self._device_scan = None
+                self._device_cache_at = time.monotonic()
+                return
+            self._device_cache = result
+            self._device_cache_at = time.monotonic()
+            self._device_scan = None
+        if (self._devices_closed or not self._devices_visible
+                or generation != self._devices_generation):
+            return
+        ports, cameras = self._device_cache
+        if self._port_select is not None and not self._port_select.is_deleted:
+            options = list(ports)
+            selected = self._port_select.value
+            if selected and selected not in options:
+                options.append(selected)
+            if self._port_select.options != options:
+                self._port_select.options = options
+                self._port_select.update()
+        if self._cam_select is not None and not self._cam_select.is_deleted:
+            options = dict(self._cam_select.options)
+            options.update({dev['index']: str(dev['label']) for dev in cameras})
+            if self._cam_select.options != options:
+                self._cam_select.options = options
+                self._cam_select.update()
 
     def cleanup(self) -> None:
         """Cancel background timers during shutdown."""
+        self._devices_closed = True
+        self._devices_generation += 1
+        if self._device_scan is not None:
+            # Consume eventual worker errors without touching any deleted UI.
+            self._device_scan.add_done_callback(
+                lambda task: task.exception() if not task.cancelled() else None)
+
         if self._refresh_timer is not None:
             self._refresh_timer.cancel()
         if self._cam_refresh_timer is not None:
@@ -426,7 +481,7 @@ class SettingsContent:
     # ── Section builders ─────────────────────────────────────────────
 
     def _build_serial_port(self, prefs: dict) -> None:
-        available_ports = get_available_serial_ports()
+        available_ports = list(self._device_cache[0])
         stored_port = prefs["com_port"]
 
         with _setting_row("Serial Port", "Select robot communication port"):
@@ -460,7 +515,7 @@ class SettingsContent:
             ui.notify(f"SET_PORT {port_val}", color="primary")
 
         port_select_ref.on("update:model-value", lambda e: _apply_port())
-        self._refresh_timer = ui.timer(10.0, self._refresh_serial_ports)
+        self._refresh_timer = ui.timer(0.25, self._refresh_devices)
 
     def _build_show_route(self, prefs: dict) -> None:
         async def _on_show_route_change(e):
@@ -567,7 +622,7 @@ class SettingsContent:
             camera_service.start(device)
 
     def _build_camera(self) -> None:
-        cam_devices = enumerate_video_devices()
+        cam_devices = self._device_cache[1]
         cam_options: dict[int | str, str] = {-1: "Disabled"}
         for dev in cam_devices:
             cam_options[dev["index"]] = str(dev["label"])
@@ -583,7 +638,7 @@ class SettingsContent:
         device = spec.effective_camera_device if spec is not None else -1
         cam_value: int | str = -1 if device is None else device
         if cam_value not in cam_options:
-            cam_value = -1
+            cam_options[cam_value] = str(cam_value)
         ui_state.camera_device = cam_value
 
         def _on_camera_change(e):
@@ -624,21 +679,6 @@ class SettingsContent:
             ui.label("Linux: sudo apt install v4l2loopback-dkms").classes(
                 "text-xs text-gray-500 dark:text-gray-400"
             )
-
-        def _refresh_camera_devices() -> None:
-            if self._cam_select:
-                new_devices = enumerate_video_devices()
-                new_options: dict[int | str, str] = {-1: "Disabled"}
-                for dev in new_devices:
-                    new_options[dev["index"]] = str(dev["label"])
-                # Keep any custom entries the user typed
-                for k, v in self._cam_select.options.items():  # ty: ignore[unresolved-attribute]
-                    if k not in new_options and k != -1:
-                        new_options[k] = v
-                self._cam_select.options = new_options
-                self._cam_select.update()
-
-        self._cam_refresh_timer = ui.timer(10.0, _refresh_camera_devices)
 
         if cam_value != -1:
             camera_service.start(cam_value)

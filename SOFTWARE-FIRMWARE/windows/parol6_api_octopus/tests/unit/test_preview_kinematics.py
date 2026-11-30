@@ -1,4 +1,4 @@
-"""Compare accelerated preview math with the existing portable implementation."""
+"""Verify shared acceleration against the original portable FK and Jacobian."""
 import numpy as np
 from scipy.spatial.transform import Rotation
 
@@ -8,13 +8,16 @@ from waldo_commander.services import preview_kinematics as fast
 
 
 def test_owner_fk_and_numerical_jacobian_agree(monkeypatch):
-    reference = Robot._transform
+    reference = Robot._parol6_original_transform
     model = Robot(PAROL6_ROBOT.robot._urdf_path,
                   ee_frame=PAROL6_ROBOT.robot._ee_frame)
     rng = np.random.default_rng(503)
     poses = rng.uniform(model.lower_limits, model.upper_limits, size=(80, model.nq))
-    expected_fk = [model.fkine(q) for q in poses]
-    expected_jac = [model.jacob0(q) for q in poses]
+    with monkeypatch.context() as original:
+        original.setattr(Robot, '_transform', reference)
+        original.setattr(Robot, 'jacob0', Robot._parol6_original_jacob0)
+        expected_fk = [model.fkine(q) for q in poses]
+        expected_jac = [model.jacob0(q) for q in poses]
     monkeypatch.setattr(Robot, '_transform', fast._transform)
     for q, fk, jac in zip(poses, expected_fk, expected_jac):
         np.testing.assert_allclose(model.fkine(q), fk, rtol=0, atol=2e-14)
@@ -30,7 +33,7 @@ def test_owner_fk_and_numerical_jacobian_agree(monkeypatch):
 
 
 def test_mixed_joint_chain_and_reload_agree(monkeypatch):
-    reference = Robot._transform
+    reference = Robot._parol6_original_transform
     # Non-unit revolute/prismatic axes and fixed transforms exercise URDF
     # behavior beyond the six revolute joints of this owner's robot.
     urdf = '''<robot name="test">
@@ -51,8 +54,8 @@ def test_mixed_joint_chain_and_reload_agree(monkeypatch):
     np.testing.assert_allclose(model.fkine([.8, .2]), reference(model, [.8, .2]), atol=2e-14)
 
 
-def test_import_does_not_patch_live_robot():
-    assert Robot._transform is not fast._transform
+def test_live_and_preview_share_the_verified_transform():
+    assert Robot._transform is fast._transform
 
 
 def test_native_backend_is_left_alone(monkeypatch):

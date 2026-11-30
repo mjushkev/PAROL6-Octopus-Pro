@@ -23,7 +23,7 @@ from scipy.spatial.transform import Rotation
 PROFILE_SCHEMA = "parol6.production-calibration.v1"
 EXPECTED_ROBOT_ID = "PAROL6-MATTJ-001"
 EXPECTED_BOARD = "BTT_OCTOPUS_PRO_V1_1_H723ZE"
-BUNDLED_PROFILE_SHA256 = "6ad5b9741264758bfcf9ed849a8d12ab8f0461631a94343098c5138930df95c6"
+BUNDLED_PROFILE_SHA256 = "9cd6c8c17e541a9e6d69dcd686dbb7a5414c46ae30a6f446dbfec503286cc394"
 
 # q_urdf = MODEL_SIGN * q_owner + MODEL_ZERO_OFFSET_DEG
 # J1 assumes the owner-selected manual zero is the standard 90-degree standby.
@@ -40,11 +40,13 @@ MODEL_ZERO_OFFSET_DEG = np.array(
 )
 MODEL_MAPPING_STATUS = "derived_pending_physical_pose_validation"
 
-# Owner-selected 100% motion stage: all six joints use the owner-selected
-# 45 deg/s and 120 deg/s^2 reference envelope. Firmware independently enforces
-# the same absolute per-joint limits.
-COMMISSIONING_MAX_DEG_S = np.full(6, 45.0, dtype=np.float64)
-COMMISSIONING_MAX_DEG_S2 = np.full(6, 120.0, dtype=np.float64)
+# Owner-selected 80% of upstream joint angular limits (2026-11-29).
+# PCrnjak/PAROL6-python-API 6f17f41a6e8c0c828befb7830259a53b578e2b48:
+# stock steps/s * (360 / (32 * 200)) / stock reduction, then multiply by .8.
+# Convert these angular limits to OWNER pulse scales, never copy stock pulses.
+# Acceleration is three times velocity upstream; firmware enforces both.
+COMMISSIONING_MAX_DEG_S = np.array([105.46875, 56.25, 79.57894736842105, 112.5, 112.5, 121.5], dtype=np.float64)
+COMMISSIONING_MAX_DEG_S2 = np.array([316.40625, 168.75, 238.73684210526315, 337.5, 337.5, 364.5], dtype=np.float64)
 
 
 @dataclass(frozen=True)
@@ -138,8 +140,8 @@ def load_profile(path: Path | None = None) -> HardwareProfile:
     speed_cap = int(motion.get("initial_speed_cap_percent", 0))
     if not 1 <= speed_cap <= 100:
         raise ValueError("initial_speed_cap_percent must be in 1..100")
-    expected_full_speed = [45] * 6
-    expected_full_acceleration = [120] * 6
+    expected_full_speed = COMMISSIONING_MAX_DEG_S.tolist()
+    expected_full_acceleration = COMMISSIONING_MAX_DEG_S2.tolist()
     expected_stage_speed = COMMISSIONING_MAX_DEG_S.tolist()
     expected_stage_acceleration = COMMISSIONING_MAX_DEG_S2.tolist()
     if motion.get("reviewed_full_joint_velocity_deg_s") != expected_full_speed:

@@ -116,8 +116,8 @@ def test_owner_profile_is_loaded_exactly() -> None:
     np.testing.assert_allclose(PROFILE.standby_deg, [0, 0, 0, 0, -50, 0])
     np.testing.assert_allclose(PROFILE.default_work_pose_deg, [0, 30, 30, 53, -170, 30])
     assert PROFILE.initial_speed_cap_percent == 100
-    np.testing.assert_allclose(COMMISSIONING_MAX_DEG_S, [45, 45, 45, 45, 45, 45])
-    np.testing.assert_allclose(COMMISSIONING_MAX_DEG_S2, [120, 120, 120, 120, 120, 120])
+    np.testing.assert_allclose(COMMISSIONING_MAX_DEG_S, [105.46875, 56.25, 79.57894736842105, 112.5, 112.5, 121.5])
+    np.testing.assert_allclose(COMMISSIONING_MAX_DEG_S2, [316.40625, 168.75, 238.73684210526315, 337.5, 337.5, 364.5])
 
 
 def test_effective_step_conversion_matches_measured_profile() -> None:
@@ -160,3 +160,29 @@ def test_owner_coordinate_movej_plans_end_to_end() -> None:
     np.testing.assert_allclose(result.joint_trajectory_rad[0], np.deg2rad(PROFILE.standby_deg))
     np.testing.assert_allclose(result.end_joints_rad, np.deg2rad(target_deg))
     assert result.tcp_poses.shape[1] == 6
+
+
+def test_upstream80_converts_stock_angles_to_owner_pulses_and_matches_firmware():
+    import re
+    from pathlib import Path
+    from parol6 import config
+    # Pinned upstream uses 32 microsteps, 200 steps/rev, and stock gear ratios.
+    stock_ppd = np.array([6.4, 20, 20*38/42, 4, 4, 10]) / (360 / 6400)
+    expected = .8 * np.array([15000, 25000, 32000, 10000, 10000, 27000]) / stock_ppd
+    np.testing.assert_allclose(COMMISSIONING_MAX_DEG_S, expected)
+    np.testing.assert_allclose(COMMISSIONING_MAX_DEG_S2, 3*expected)
+    np.testing.assert_allclose(np.rad2deg(config.LIMITS.joint.hard.velocity), expected, atol=1/36)
+    np.testing.assert_allclose(np.rad2deg(config.LIMITS.joint.hard.acceleration), 3*expected, atol=1/36)
+    firmware = Path(__file__).resolve().parents[4] / 'firmware/octopus_h723_commander/src/main.cpp'
+    text = firmware.read_text()
+    for name, values in [('kCoordinatedMaximumDegreesPerSecond', expected), ('kCoordinatedMaximumAccelerationDegreesPerSecond2', 3*expected)]:
+        body = re.search(name + r' = \{([^}]+)', text).group(1)
+        actual = [float(x.strip().rstrip('F')) for x in body.split(',')]
+        np.testing.assert_allclose(actual, values)
+    assert '12023.4375F, 20025.0F' in text
+    assert 'kJ2MaximumPulseAcceleration = 60075.0F' in text
+    assert PAROL6_ROBOT.cart.vel.linear.max == 160
+
+    assert PAROL6_ROBOT.cart.vel.angular.max == 80
+    assert PAROL6_ROBOT.cart.acc.linear.max == 440
+    assert PAROL6_ROBOT.cart.acc.angular.max == 220

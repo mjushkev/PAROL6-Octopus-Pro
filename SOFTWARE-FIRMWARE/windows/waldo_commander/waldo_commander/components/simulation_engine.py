@@ -33,6 +33,12 @@ from waldo_commander.state import (
 logger = logging.getLogger(__name__)
 
 
+def manual_jog_active() -> bool:
+    """Held input remains active even during a zero-speed status sample."""
+    return any(bool(getattr(getattr(ui_state, name, None), 'active', False))
+               for name in ('joint_jog_timer', 'cart_jog_timer'))
+
+
 def get_home_joints_rad() -> list[float]:
     """Get home position in radians from the active robot."""
     return ui_state.active_robot.joints.home.rad.tolist()
@@ -134,6 +140,8 @@ class SimulationEngine:
         if tab_id is None:
             tab_id = waldoctl.commander.programs.active_id
         if tab_id is None:
+            return None
+        if manual_jog_active():
             return None
 
         textarea = ui_state.textareas_by_tab.get(tab_id)
@@ -274,6 +282,7 @@ class SimulationEngine:
         )
         if (
             is_any_program_running()
+            or manual_jog_active()
             or waldoctl.commander.status.editing_mode
             or self._simulation_debounce_timer is not None
             or playback_coordination.sim_pose_override
@@ -302,7 +311,7 @@ class SimulationEngine:
         tool = waldoctl.commander.status.tool
         current_config = (tool.key or "NONE", tool.variant_key or "", *offset)
         # The readback can yield; do not restart a preview if Play began meanwhile.
-        if is_any_program_running() or self._simulation_debounce_timer is not None:
+        if is_any_program_running() or manual_jog_active() or self._simulation_debounce_timer is not None:
             return
         current_deg = waldoctl.commander.status.joints.angles.deg[
             : ui_state.active_robot.joints.count

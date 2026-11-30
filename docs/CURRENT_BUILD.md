@@ -1,4 +1,23 @@
-# Current build — 2026-11-06
+# Current build — 2026-11-29
+
+## Latest operating status — 2026-11-29
+
+RC25 upstream80 host/firmware capability and profile handshake succeeded on
+COM4 at 22:40 (profile CRC 715F0746). This confirms protocol compatibility,
+not an on-device binary readback. UI background device discovery and planner
+performance fixes are installed; 230 focused offline checks passed.
+
+**Unresolved:** Home failed twice at stage 2/2 on J6 preflight at 22:41.
+J6 sensor homing remains disabled. Preflight still verifies its driver; the
+generic fault-128 "limit" label does not establish a switch collision. Motor
+power state and detailed driver failure cause remain unconfirmed. Do not bypass
+the driver checks or automatically retry Reset/Home.
+
+For laptop setup follow SETUP.md. The COM port is machine-specific. Git does
+not include the installed Python environment, UI storage, ignored local
+programs/.runtime content or firmware binaries. Transfer required owner programs
+and settings separately; do not copy an existing virtual environment.
+
 
 This is the operating specification for `PAROL6-MATTJ-001`. It supersedes older
 settings in chronological notes. Machine-readable authority:
@@ -14,7 +33,7 @@ alone changes the SHA256/CRC32C and can prevent the hardware handshake.
 | J1/J2 motor | `3-17HE19-2004S`; MKS Servo42C; `CR_OPEN`, MStep=32, active-low enable |
 | J1/J2 local current recommendation | 1600 / 1800 mA; verify on the actual driver; not host telemetry |
 | J3/J4/J5 | `5-17HS15-1504S-X1`; TMC2209; 700 mA firmware run current |
-| J6 | `17HE08-1004S`; TMC2209; 450 mA firmware run current |
+| J6 | `17HE08-1004S`; TMC2209; 450 mA run current. The RC24 J6-freewheel variant releases both coils at standstill after the driver delay. |
 | TMC microstepping | 16 |
 | Host/link | Windows PC, Python 3.12; direct USB normally on COM4 |
 | Tool | NONE; gripper deferred |
@@ -26,6 +45,12 @@ The Servo42C boards contain encoders, but the current CR_OPEN release does not
 use them as joint-position feedback. Stalls, slip and output backlash can make
 counted position differ from physical position.
 
+The owner-selected J6-freewheel firmware also releases J6 during stationary
+program pauses and software stops. External wrist rotation while released is
+invisible to Commander. Restore the physical J6 reference before relying on
+its displayed angle after displacement. The original RC24 image keeps its
+previous wrist hold setting. Installing the variant is a separate hardware step.
+
 | Joint | Pulses/degree | Minimum | Maximum | Home behavior |
 | --- | ---: | ---: | ---: | --- |
 | J1 | 114 | −230° | 35° | Manual temporary zero; Auto only after sensor repair/verification |
@@ -35,8 +60,19 @@ counted position differ from physical position.
 | J5 | 36 | −254.25° | 0° | Latch zero, then −50° standby |
 | J6 | 89 | −180° | 180° | Sensor homing disabled; temporary reference; never continuous |
 
-Full selected envelope: **45°/s, 120°/s²**. Hold-to-jog uses 80% of joint speed
-(up to about 36°/s). These are software limits, not measured motor maxima.
+Full selected envelope: **80% of upstream API angular limits** (RC25).
+
+| Joint | Maximum °/s | Maximum °/s² |
+| --- | ---: | ---: |
+| J1 | 105.469 | 316.406 |
+| J2 | 56.250 | 168.750 |
+| J3 | 79.579 | 238.737 |
+| J4 | 112.500 | 337.500 |
+| J5 | 112.500 | 337.500 |
+| J6 | 121.500 | 364.500 |
+
+Hold-to-jog retains 80% of these configured joint speeds. Cartesian maxima are
+160 mm/s, 80°/s, 440 mm/s² and 220°/s². These are software limits, not measured motor maxima.
 Loaded shoulder moves may need lower acceleration.
 
 ## Home, Ready and limits
@@ -73,18 +109,18 @@ PG14/PG15. Check production `main.cpp` and the profile before wiring.
 
 | Field | Current record |
 | --- | --- |
-| Source/image | `1.0.0-commander-rc24` |
+| Source/image | `1.0.0-commander-rc25-upstream80` |
 | Application origin | `0x08020000`; calibration in separate flash sectors |
-| Profile CRC32C | `9B106D49` |
-| Profile SHA256 | `6ad5b9741264758bfcf9ed849a8d12ab8f0461631a94343098c5138930df95c6` |
-| Image bytes | 64,588 |
-| Image SHA256 | `9c01361ef8785df1d9214d7a7e56d38f8b352be2bf6bbe42af0bd9e060ecd023` |
-| Current image deployment | RC24 built locally; not SD-staged or installed |
+| Profile CRC32C | `715F0746` |
+| Profile SHA256 | `9cd6c8c17e541a9e6d69dcd686dbb7a5414c46ae30a6f446dbfec503286cc394` |
+| Image bytes | 64,620 |
+| Image SHA256 | `d3ca2a234f2f9e9719c9f8a11f2c87d07ba16c4696f63a743a3013c602c0d36c` |
+| Current image deployment | RC25 staged at D:/firmware.bin; read-back verified 2026-11-29; installation pending |
 | Previous staging | RC23 at `D:\firmware.bin`, read-back verified 2026-11-04 |
 | Preserved card image | RC21-matching `FIRMWARE.CUR`, SHA256 `8f0e7c34928113588d82fac2cc0e0eb0a131f26fab35d8d252d0c459fed1ed0f` |
-| Installed board firmware | **Not verified as RC24**; staging is not flashing evidence |
+| Installed board firmware | **Not verified as RC25**; staging is not flashing evidence |
 
-Host/firmware must support `EFFECTIVE_CALIBRATION` and `BOUNDARY_STOP_RETENTION` plus the existing timed
+Host/firmware must support `UPSTREAM_80_ENVELOPE`, `EFFECTIVE_CALIBRATION` and `BOUNDARY_STOP_RETENTION` plus the existing timed
 playback, hold, watchdog and profile capabilities. Never remove handshake
 requirements simply to connect an old image. Rebuilt image bytes can differ
 with tooling; use the new build's manifest rather than asserting this historical hash.
@@ -102,7 +138,7 @@ IK jogging, transport, boundary retreat and delayed feedback); 11 RC23 native
 checks plus Ready speed/acceleration/reentry regression; successful build/ELF
 verification. Earlier owner-reported motion results are not RC23 qualification.
 
-Pending: deploy the matching RC24 host/firmware pair and confirm installation, supervised Home/Ready and boundary-retreat
+Pending: deploy the matching RC25 host/firmware pair and confirm installation, supervised Home/Ready and boundary-retreat
 checks, loaded thermal/endurance/repeatability measurements and physical model
 mapping. J1 sensor repair remains unconfirmed. Physical collision checking is
 unavailable and intentionally out of scope; program clearance is reviewed manually.
@@ -119,3 +155,13 @@ for the 20 findings, offline test results, deployment boundary and one-command
 source rollback. The live host session and installed firmware were not restarted
 or flashed during this work. Current local source therefore differs from the
 still-running host. The isolated fake-controller/UI startup returned HTTP 200.
+
+
+2026-11-29 RC25: owner reports prior tests verified and requests 80% upstream limits.
+See [SPEED_ENVELOPE_RC25.md](SPEED_ENVELOPE_RC25.md) for exact source, conversion,
+rollback and deployment. That report is not physical validation of these new limits.
+Current source retains the J6 freewheel change. Homing rates and joint travel limits are unchanged.
+Ready fractions remain 0.50/0.25, so its absolute motion can be faster.
+
+
+2026-11-29 latest runtime: RC25 profile previously handshook successfully on COM4 (715F0746). Host performance changes now deployed; see PERFORMANCE_FIX_20261129.md. Current restart finds COM4 absent. Offline validation passed; physical smoothness remains pending.

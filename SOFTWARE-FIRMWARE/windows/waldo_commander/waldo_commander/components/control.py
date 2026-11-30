@@ -1500,6 +1500,9 @@ class ControlPanel:
             any_pressed = any(self._jog_pressed_pos) or any(self._jog_pressed_neg)
             if any_pressed and not ui_state.joint_jog_timer.active:
                 self._joint_cadence.reset()
+                # Stop disposable preview work before starting live jogging.
+                from waldo_commander.components.simulation_engine import simulation
+                simulation.cleanup()
             ui_state.joint_jog_timer.active = bool(any_pressed)
 
         async def on_click():
@@ -1615,6 +1618,8 @@ class ControlPanel:
                 any_pressed = any(bool(v) for v in self._cart_pressed_axes.values())
                 if any_pressed and not t.active:
                     self._cart_cadence.reset()
+                    from waldo_commander.components.simulation_engine import simulation
+                    simulation.cleanup()
                 t.active = bool(any_pressed)
 
         async def on_click():
@@ -2183,9 +2188,11 @@ class ControlPanel:
         _cart_tab_ref = cart_tab
 
         def _on_tab_change(e):
+            v = e.value if hasattr(e, "value") else e.args
+            if self._settings_content is not None:
+                self._settings_content.set_devices_visible(v is settings_tab or v == "Settings")
             if self._step_input is None:
                 return
-            v = e.value if hasattr(e, "value") else e.args
             if v is _joint_tab_ref or v == "Joint Jog":
                 self._step_input.props('suffix="°"')
                 self._step_input.classes(remove="step-suffix-small")

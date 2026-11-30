@@ -112,7 +112,7 @@ def test_preview_completion_never_selects_live_tool():
                   robot_state=NS(homed=True), playback=NS(snapshot_joints_to=Mock(),
                   sim_loading_progress=None, on_simulation_complete=Mock()),
                   path_visualizer=NS(update_path_visualization=AsyncMock(return_value=None)),
-                  UNCHANGED="unchanged", decorations=Mock())
+                  UNCHANGED="unchanged", decorations=Mock(), manual_jog_active=lambda: False)
     asyncio.run(cls().run_simulation("test"))
     live.select_tool.assert_not_called()
     scene.apply_tool_everywhere.assert_not_called()

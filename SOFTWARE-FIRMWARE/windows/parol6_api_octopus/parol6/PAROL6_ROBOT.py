@@ -50,8 +50,15 @@ _stock_urdf_path = str(
 _urdf_path = build_mapped_urdf(_stock_urdf_path)
 _mesh_dir = str(Path(_stock_urdf_path).resolve().parent.parent)
 
+# Install only for the portable Python backend; retain the native implementation.
+from parol6.portable_kinematics import enable as _enable_portable_kinematics
+_enable_portable_kinematics()
+
 # Tool transform is applied in-place on this shared instance.
 robot: Robot = Robot(_urdf_path)
+# Compile before live loops or the first held jog can use this backend.
+robot.fkine(np.zeros(6))
+robot.jacob0(np.zeros(6))
 
 # Built at import via config._init_collision_checker; None means checks disabled.
 collision: CollisionChecker | None = None
@@ -428,12 +435,12 @@ _joint_jerk_rad = (
 #
 # Linear units: mm/s, mm/s^2, mm/s^3
 # Angular units: deg/s, deg/s^2, deg/s^3
-_cart_linear_velocity_max: float = 20
-_cart_angular_velocity_max: float = 15
-_cart_linear_acc_max: float = 50
-_cart_angular_acc_max: float = 35
-_cart_linear_jerk_max: float = 500
-_cart_angular_jerk_max: float = 350
+_cart_linear_velocity_max: float = 160
+_cart_angular_velocity_max: float = 80
+_cart_linear_acc_max: float = 440
+_cart_angular_acc_max: float = 220
+_cart_linear_jerk_max: float = 4400
+_cart_angular_jerk_max: float = 2200
 
 # Min values as 1% of max
 _cart_linear_velocity_min: float = _cart_linear_velocity_max * 0.01
