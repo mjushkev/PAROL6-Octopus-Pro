@@ -4,7 +4,7 @@
 > Agent continuation: [docs/AGENT_HANDOFF.md](docs/AGENT_HANDOFF.md).
 > This file contains a chronological review: later amendments supersede older
 > settings, including RC7/RC18 homing, speed and standby descriptions below.
-> RC23 is the latest source/SD-staged image; physical installation is unconfirmed.
+> RC25 upstream80 is current. On 2026-12-09 the owner reported all latest software/firmware tests successful; see the acceptance ledger for evidence scope.
 > Generated upstream docs were pruned; see [cleanup](docs/REPOSITORY_CLEANUP.md).
 
 ## Purpose and provenance
@@ -1867,3 +1867,16 @@ Host deployment: owner confirmed arm supported/motor power off. Read-only status
 
 
 2026-11-29 publication handoff: RC25 protocol/profile handshake succeeded on COM4 at 22:40. Home failed at 22:41 on J6 preflight stage 2/2 twice; sensor homing remains disabled, driver checks remain required, detailed cause/motor power state unconfirmed. Recorded for laptop handoff; do not confuse this with a proven switch collision. No motion issued during publication.
+
+
+2026-12-04: Owner reports the J6 issue was theirs and requested reverting RC26 diagnostics. RC25 source restored; J6 sensor homing remains disabled. RC26 was never installed or host-deployed. Diagnostic source/artifact archived outside the repository; no root-cause detail supplied by owner.
+
+
+## 2026-12-09 owner acceptance and portfolio publication
+
+Owner reports all tests of the latest software and firmware completely successful.
+RC25 upstream80 remains the current source; RC26 diagnostics remain reverted.
+This is owner acceptance, without a new per-test log or on-device binary readback.
+The README now prioritizes the physical build, demo, engineering contributions
+and measured results. Owner-supplied photos/video are in docs/media. Current build
+and handoff replace stale RC23/RC24 deployment instructions with this baseline.

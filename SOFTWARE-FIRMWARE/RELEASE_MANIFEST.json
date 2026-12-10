@@ -1,6 +1,6 @@
 {
   "schema": "parol6.project-state.v2",
-  "as_of": "2026-11-29",
+  "as_of": "2026-12-09",
   "release_ready": false,
   "current_source": "1.0.0-commander-rc25-upstream80",
   "board": "BTT_OCTOPUS_PRO_V1_1_H723ZE",
@@ -14,7 +14,7 @@
     "build_verified": true,
     "sd_readback_verified": true,
     "installation_verified": false,
-    "physical_validation": "pending at new envelope",
+    "physical_validation": "Owner reports all latest software and firmware tests successful on 2026-12-09",
     "sd_staged_date": "2026-11-29"
   },
   "current_host": {
@@ -107,7 +107,8 @@
   "notes": [
     "Historical artifact paths are local/recovery records, not bundled binaries.",
     "Staging is not installation evidence. See docs/CURRENT_BUILD.md in repository root.",
-    "Historical release readiness gates are superseded by the owner scope in PROJECT_ACCEPTANCE.md."
+    "Historical release readiness gates are superseded by the owner scope in PROJECT_ACCEPTANCE.md.",
+    "2026-12-09 owner acceptance supersedes pending operational tests. Earlier J6 reports have no established root cause; RC26 remains reverted. Release readiness and exact installation verification are not inferred from an unitemized test report."
   ],
   "effective_calibration_crc32c": "0x35C6EEA7",
   "rollback_pair": {
@@ -126,5 +127,10 @@
     "installation_verified": false
   },
   "speed_change_backup": "C:/Users/mattj/.cache/parol6-recovery/before-upstream80-20261129-210523",
-  "unresolved_runtime_fault": "2026-11-29 Home stage 2/2 J6 preflight failed twice, fault 128; sensor homing disabled; driver cause and motor power state unconfirmed"
+  "unresolved_runtime_fault": null,
+  "owner_acceptance": {
+    "date": "2026-12-09",
+    "result": "All latest software and firmware tests reported successful",
+    "evidence": "Owner report; no new per-test results or on-device binary readback supplied"
+  }
 }

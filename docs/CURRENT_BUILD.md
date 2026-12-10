@@ -1,23 +1,20 @@
-# Current build — 2026-11-29
+# Current build - 2026-12-09
 
-## Latest operating status — 2026-11-29
+## Latest operating status - 2026-12-09
 
-RC25 upstream80 host/firmware capability and profile handshake succeeded on
-COM4 at 22:40 (profile CRC 715F0746). This confirms protocol compatibility,
-not an on-device binary readback. UI background device discovery and planner
-performance fixes are installed; 230 focused offline checks passed.
+The owner reports that tests of the latest software and firmware are completely
+successful. Current source remains **RC25 upstream80**; RC26 diagnostics were
+reverted. This is owner-reported operational acceptance, not a new automated
+suite run or on-device binary readback. See [acceptance evidence](../SOFTWARE-FIRMWARE/PROJECT_ACCEPTANCE.md#owner-acceptance--2026-12-09).
 
-**Unresolved:** Home failed twice at stage 2/2 on J6 preflight at 22:41.
-J6 sensor homing remains disabled. Preflight still verifies its driver; the
-generic fault-128 "limit" label does not establish a switch collision. Motor
-power state and detailed driver failure cause remain unconfirmed. Do not bypass
-the driver checks or automatically retry Reset/Home.
+Recorded technical evidence includes the COM4 P6B1 profile handshake (715F0746),
+230 focused offline checks, and the documented planning/UI performance tests.
+J1 remains manual and J6 sensor homing remains disabled. Earlier J6 preflight
+failures are historical reports; no specific root cause was established. Do not
+reintroduce diagnostics or bypass driver checks based on those reports alone.
 
-For laptop setup follow SETUP.md. The COM port is machine-specific. Git does
-not include the installed Python environment, UI storage, ignored local
-programs/.runtime content or firmware binaries. Transfer required owner programs
-and settings separately; do not copy an existing virtual environment.
-
+For laptop setup follow [Setup](SETUP.md). COM ports are machine-specific.
+Transfer local programs and UI settings separately; do not copy virtual environments.
 
 This is the operating specification for `PAROL6-MATTJ-001`. It supersedes older
 settings in chronological notes. Machine-readable authority:
@@ -115,10 +112,10 @@ PG14/PG15. Check production `main.cpp` and the profile before wiring.
 | Profile SHA256 | `9cd6c8c17e541a9e6d69dcd686dbb7a5414c46ae30a6f446dbfec503286cc394` |
 | Image bytes | 64,620 |
 | Image SHA256 | `d3ca2a234f2f9e9719c9f8a11f2c87d07ba16c4696f63a743a3013c602c0d36c` |
-| Current image deployment | RC25 staged at D:/firmware.bin; read-back verified 2026-11-29; installation pending |
+| Current image deployment | RC25 SD read-back verified 2026-11-29; owner reports latest firmware/software tests passed 2026-12-09 |
 | Previous staging | RC23 at `D:\firmware.bin`, read-back verified 2026-11-04 |
 | Preserved card image | RC21-matching `FIRMWARE.CUR`, SHA256 `8f0e7c34928113588d82fac2cc0e0eb0a131f26fab35d8d252d0c459fed1ed0f` |
-| Installed board firmware | **Not verified as RC25**; staging is not flashing evidence |
+| Installed board firmware | Owner reports successful latest-firmware operation; exact installed binary hash not independently read back |
 
 Host/firmware must support `UPSTREAM_80_ENVELOPE`, `EFFECTIVE_CALIBRATION` and `BOUNDARY_STOP_RETENTION` plus the existing timed
 playback, hold, watchdog and profile capabilities. Never remove handshake
@@ -131,37 +128,24 @@ switch polarity after applying the existing J1/J6 hard limits. It does not
 rewrite flash calibration or change homing behavior. RC23 and older firmware
 cannot satisfy this new host contract. Keep the rollback host and firmware paired.
 
-## Validation and open work
+## Validation and evidence
 
-Recorded evidence: 115 focused RC22 checks (native firmware, AccelStepper, real
-IK jogging, transport, boundary retreat and delayed feedback); 11 RC23 native
-checks plus Ready speed/acceleration/reentry regression; successful build/ELF
-verification. Earlier owner-reported motion results are not RC23 qualification.
+The owner accepted the latest software and firmware on 2026-12-09. The last
+recorded focused offline suite passed 230 checks. See the
+[acceptance ledger](../SOFTWARE-FIRMWARE/PROJECT_ACCEPTANCE.md),
+[performance measurements](PERFORMANCE_FIX_20261129.md), and
+[approved audit implementation](AUDIT_IMPLEMENTATION.md) for test scope and recovery.
 
-Pending: deploy the matching RC25 host/firmware pair and confirm installation, supervised Home/Ready and boundary-retreat
-checks, loaded thermal/endurance/repeatability measurements and physical model
-mapping. J1 sensor repair remains unconfirmed. Physical collision checking is
-unavailable and intentionally out of scope; program clearance is reviewed manually.
+No new thermal, endurance, repeatability or model-mapping measurements were
+provided with that acceptance. J1 sensor repair remains unconfirmed. Collision
+checking is intentionally outside scope; program clearance is reviewed manually.
 No automatic stall detection is claimed.
 
-The last recorded host launch returned HTTP 200 without startup Reset while
-COM4 was absent. Inspect live USB state again before troubleshooting. The
-[acceptance ledger](../SOFTWARE-FIRMWARE/PROJECT_ACCEPTANCE.md) and
-[changelog](../SOFTWARE-FIRMWARE/CHANGELOG.md) retain dated evidence.
+## Continuing development
 
-
-2026-11-06 approved audit implementation: see [AUDIT_IMPLEMENTATION.md](AUDIT_IMPLEMENTATION.md)
-for the 20 findings, offline test results, deployment boundary and one-command
-source rollback. The live host session and installed firmware were not restarted
-or flashed during this work. Current local source therefore differs from the
-still-running host. The isolated fake-controller/UI startup returned HTTP 200.
-
-
-2026-11-29 RC25: owner reports prior tests verified and requests 80% upstream limits.
-See [SPEED_ENVELOPE_RC25.md](SPEED_ENVELOPE_RC25.md) for exact source, conversion,
-rollback and deployment. That report is not physical validation of these new limits.
-Current source retains the J6 freewheel change. Homing rates and joint travel limits are unchanged.
-Ready fractions remain 0.50/0.25, so its absolute motion can be faster.
-
-
-2026-11-29 latest runtime: RC25 profile previously handshook successfully on COM4 (715F0746). Host performance changes now deployed; see PERFORMANCE_FIX_20261129.md. Current restart finds COM4 absent. Offline validation passed; physical smoothness remains pending.
+Use RC25 as the accepted operating baseline. Read
+[SPEED_ENVELOPE_RC25.md](SPEED_ENVELOPE_RC25.md) before changing motion limits.
+Preserve the J6 freewheel behavior and matched host/firmware profile contract.
+Inspect live USB and host state before any operational action; past port or fault
+logs are historical snapshots. Dated deployment history remains in the acceptance
+ledger and project knowledge file, rather than defining today's next task.

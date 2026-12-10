@@ -15,6 +15,7 @@ change replaces that dependency.
 ## Context and reusable material
 
 - `docs/`: current build, handoff, setup and cleanup record.
+- `docs/media/`: owner-supplied build photos and demo video used on the repository homepage.
 - `PAROL6_PROJECT_KNOWLEDGE.md`: detailed upstream review and dated decisions.
 - `skills/parol6-movement-programs/`: portable program guidance/template.
 - `examples/showcase_final.py`: copy of the owner's saved demonstration.

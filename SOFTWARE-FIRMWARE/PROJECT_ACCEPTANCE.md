@@ -1,5 +1,20 @@
 # PAROL6 streamlined finalization plan
 
+## Owner acceptance — 2026-12-09
+
+The owner reports: "tests of the latest software and firmware are completely
+successful." The current source is RC25 upstream80. This supersedes earlier
+pending operational-test status for the owner's build. The owner also supplied
+the [demo routine](../docs/media/demo-routine.mp4) and front/back build photos
+for the repository showcase.
+
+This records owner acceptance, not a newly executed automated test run or a
+binary readback from the board. No per-test results, new measurements or exact
+on-device image hash were supplied. Earlier J6 preflight reports remain history;
+their specific root cause was not established. RC26 diagnostics remain reverted.
+The scope exclusions below still apply. Current per-joint motion limits are in
+[Current build](../docs/CURRENT_BUILD.md); older 45/120 values below are historical.
+
 Updated 2026-09-14 at the owner's request. The goal is a dependable personal
 robot and programming workflow, not a certified machine or a general-purpose
 collision-safe installation.
@@ -268,3 +283,6 @@ Host deployment: owner confirmed arm supported/motor power off. Read-only status
 
 
 2026-11-29 publication handoff: RC25 protocol/profile handshake succeeded on COM4 at 22:40. Home failed at 22:41 on J6 preflight stage 2/2 twice; sensor homing remains disabled, driver checks remain required, detailed cause/motor power state unconfirmed. Recorded for laptop handoff; do not confuse this with a proven switch collision. No motion issued during publication.
+
+
+2026-12-04: Owner reports the J6 issue was theirs and requested reverting RC26 diagnostics. RC25 source restored; J6 sensor homing remains disabled. RC26 was never installed or host-deployed. Diagnostic source/artifact archived outside the repository; no root-cause detail supplied by owner.

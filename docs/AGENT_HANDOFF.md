@@ -1,23 +1,20 @@
 # Agent handoff
 
-## Latest operating status — 2026-11-29
+## Latest operating status - 2026-12-09
 
-RC25 upstream80 host/firmware capability and profile handshake succeeded on
-COM4 at 22:40 (profile CRC 715F0746). This confirms protocol compatibility,
-not an on-device binary readback. UI background device discovery and planner
-performance fixes are installed; 230 focused offline checks passed.
+The owner reports that tests of the latest software and firmware are completely
+successful. Current source remains **RC25 upstream80**; RC26 diagnostics were
+reverted. This is owner-reported operational acceptance, not a new automated
+suite run or on-device binary readback. See [acceptance evidence](../SOFTWARE-FIRMWARE/PROJECT_ACCEPTANCE.md#owner-acceptance--2026-12-09).
 
-**Unresolved:** Home failed twice at stage 2/2 on J6 preflight at 22:41.
-J6 sensor homing remains disabled. Preflight still verifies its driver; the
-generic fault-128 "limit" label does not establish a switch collision. Motor
-power state and detailed driver failure cause remain unconfirmed. Do not bypass
-the driver checks or automatically retry Reset/Home.
+Recorded technical evidence includes the COM4 P6B1 profile handshake (715F0746),
+230 focused offline checks, and the documented planning/UI performance tests.
+J1 remains manual and J6 sensor homing remains disabled. Earlier J6 preflight
+failures are historical reports; no specific root cause was established. Do not
+reintroduce diagnostics or bypass driver checks based on those reports alone.
 
-For laptop setup follow SETUP.md. The COM port is machine-specific. Git does
-not include the installed Python environment, UI storage, ignored local
-programs/.runtime content or firmware binaries. Transfer required owner programs
-and settings separately; do not copy an existing virtual environment.
-
+For laptop setup follow [Setup](SETUP.md). COM ports are machine-specific.
+Transfer local programs and UI settings separately; do not copy virtual environments.
 
 ## Read first
 
@@ -71,25 +68,17 @@ assumptions for the selected owner configuration.
 ## Resuming work
 
 Run `git status`, read the release manifest, and inspect actual USB/host state.
-The current source/image is RC24, SD-staged and read-back verified 2026-11-29; physical installation remains unverified.
-RC23 remains the previous SD-staged image; its physical installation was unconfirmed.
-RC24 requires a matched host/firmware pair with EFFECTIVE_CALIBRATION.
-See AUDIT_IMPLEMENTATION.md for rollback and implementation evidence.
+Continue from RC25 upstream80 and the owner's 2026-12-09 successful-test report.
+Do not restart the old RC23/RC24 deployment plan. Profile CRC is 715F0746;
+effective calibration CRC is 35C6EEA7. Preserve J6 freewheel and the matched
+host/firmware capability requirements. Read [speed configuration](SPEED_ENVELOPE_RC25.md)
+before changing the envelope.
+
 Runtime caches and build outputs are local, not prerequisites supplied by Git.
-Run the offline checks before touching hardware. Keep measured, owner-reported,
-offline and pending evidence distinct.
+Use [Setup](SETUP.md) for a new machine, and transfer local owner programs and
+UI settings separately. Run checks appropriate to each change; keep measured,
+owner-reported and independently verified evidence distinct.
 
-Next work is owner-supervised matched RC24 deployment and installation/Home/Ready/boundary-retreat
-verification. Record results in the acceptance ledger. Continue from the current
-stack rather than restarting the historical commissioning plan. Old diagnostic
-tools use different protocols; check their intended firmware before use.
-
-
-2026-11-29 latest source: RC25 upstream80, built offline, not yet installed.
-The owner requested 80% upstream speed/acceleration. Profile CRC is 715F0746;
-effective geometric calibration remains 35C6EEA7. Preserve J6 freewheel.
-Read SPEED_ENVELOPE_RC25.md before deployment; old host/profile must not be mixed
-with the new image. Earlier RC24 staging notes are historical.
-
-
-2026-11-29 latest runtime: RC25 profile previously handshook successfully on COM4 (715F0746). Host performance changes now deployed; see PERFORMANCE_FIX_20261129.md. Current restart finds COM4 absent. Offline validation passed; physical smoothness remains pending.
+The README is the recruiter-facing showcase. Keep detailed configuration and
+operational caveats here and in Current build. The supplied photos and video are
+under `docs/media/`. Preserve upstream attribution when describing contributions.

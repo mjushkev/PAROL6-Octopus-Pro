@@ -2,7 +2,7 @@
 
 Read the current snapshot in `docs/CURRENT_BUILD.md` and the continuation rules
 in `docs/AGENT_HANDOFF.md` as well as the knowledge file below. Current source
-is Commander RC25 upstream80 (COM4 profile handshake verified; J6 preflight fault unresolved). Older dated milestones in the knowledge file are history,
+is Commander RC25 upstream80 (owner reports all latest software/firmware tests successful on 2026-12-09; RC26 diagnostics remain reverted). Older dated milestones in the knowledge file are history,
 not current configuration. Build/SD staging does not prove physical installation.
 The portable movement-program skill is `skills/parol6-movement-programs/SKILL.md`.
 
